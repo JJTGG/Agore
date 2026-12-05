@@ -1,4 +1,5 @@
 
+
 -- Agoré Platform Administration V0
 -- Privileged operations and an append-only administrative audit trail.
 
