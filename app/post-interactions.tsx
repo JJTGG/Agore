@@ -18,6 +18,8 @@ import {
   Loader2,
   MessageCircle,
   MoreHorizontal,
+  Pin,
+  PinOff,
   Repeat2,
   Send,
   Trash2,
@@ -126,6 +128,10 @@ type PostInteractionsProps = {
   postId: string;
   initialContent: string;
   isOwner: boolean;
+  canPinToProfile?: boolean;
+  isPinnedToProfile?: boolean;
+  pinLoading?: boolean;
+  onTogglePin?: () => void;
   commentsOpenByDefault?: boolean;
   initialInteractionSummary?: PostInteractionSummary | null;
   onPostUpdated?: (
@@ -229,6 +235,10 @@ export default function PostInteractions({
   postId,
   initialContent,
   isOwner,
+  canPinToProfile = false,
+  isPinnedToProfile = false,
+  pinLoading = false,
+  onTogglePin,
   commentsOpenByDefault = false,
   initialInteractionSummary,
   onPostUpdated,
@@ -1524,7 +1534,32 @@ export default function PostInteractions({
               <MoreHorizontal size={17} />
             </summary>
 
-            <div className="absolute right-0 top-full z-30 mt-2 w-44 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-[0_12px_35px_rgba(0,0,0,0.12)]">
+            <div className="absolute right-0 top-full z-30 mt-2 w-48 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-[0_12px_35px_rgba(0,0,0,0.12)]">
+              {canPinToProfile && onTogglePin ? (
+                <button
+                  type="button"
+                  onClick={(event) => {
+                    event.currentTarget.closest("details")?.removeAttribute("open");
+                    onTogglePin();
+                  }}
+                  disabled={pinLoading}
+                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-sm transition hover:bg-[var(--background)] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {pinLoading ? (
+                    <Loader2 size={15} className="animate-spin" />
+                  ) : isPinnedToProfile ? (
+                    <PinOff size={15} />
+                  ) : (
+                    <Pin size={15} />
+                  )}
+                  {pinLoading
+                    ? "Updating pin…"
+                    : isPinnedToProfile
+                      ? "Unpin from profile"
+                      : "Pin to profile"}
+                </button>
+              ) : null}
+
               <button
                 type="button"
                 onClick={() => setEditing(true)}
