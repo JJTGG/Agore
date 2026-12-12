@@ -26,7 +26,7 @@ import PostMedia, {
 import PostInteractions, {
   type PostInteractionSummary,
 } from "@/app/post-interactions";
-import { MentionText } from "@/components/post-mentions";
+import PostContent from "@/components/post-content";
 import ProfileMedia from "./profile-media";
 import ActivityTimeline from "./activity-timeline";
 import { createClient } from "@/lib/supabase/browser";
@@ -307,9 +307,7 @@ function PostCard({
           </div>
 
           <div className="mt-4">
-            <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--foreground)]">
-              <MentionText content={post.content} />
-            </p>
+            <PostContent content={post.content} className="text-[15px] leading-7 text-[var(--foreground)]" />
 
             <Link
               href={`/post/${encodeURIComponent(post.id)}`}
@@ -468,9 +466,7 @@ function RepostCard({
           </div>
 
           <div className="mt-4">
-            <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--foreground)]">
-              <MentionText content={repost.content} />
-            </p>
+            <PostContent content={repost.content} className="text-[15px] leading-7 text-[var(--foreground)]" />
 
             <Link
               href={`/post/${encodeURIComponent(repost.id)}`}
