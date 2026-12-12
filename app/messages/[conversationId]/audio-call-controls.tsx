@@ -391,8 +391,10 @@ function AudioCallController({
 
       if (signal.type === "offer") {
         if (
-          currentUserId !== current.callee_id ||
-          peerUserId !== current.caller_id ||
+          !(
+            (currentUserId === current.callee_id && peerUserId === current.caller_id) ||
+            (currentUserId === current.caller_id && peerUserId === current.callee_id)
+          ) ||
           acceptedCallIdRef.current !== signal.callId
         ) {
           return;
@@ -698,6 +700,12 @@ function AudioCallController({
 
   useEffect(() => {
     onSessionActiveChange?.(Boolean(activeCall));
+    if (!activeCall) {
+      iceRestartAttemptRef.current = null;
+      setSelectedOutputId("");
+      const audio = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+      if (audio?.setSinkId) void audio.setSinkId("").catch(() => undefined);
+    }
   }, [activeCall, onSessionActiveChange]);
 
   const startCall = useCallback(async () => {
@@ -884,6 +892,61 @@ function AudioCallController({
     updateActiveCall,
   ]);
 
+  const iceRestartAttemptRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (
+      !activeCall ||
+      activeCall.status !== "accepted" ||
+      activeCall.caller_id !== currentUserId ||
+      transport.connectionStatus !== "reconnecting" ||
+      iceRestartAttemptRef.current === activeCall.id
+    ) {
+      return;
+    }
+
+    iceRestartAttemptRef.current = activeCall.id;
+    const timeout = window.setTimeout(() => {
+      void transport.restartIce(signaling.sendOffer).then((restarted) => {
+        if (!restarted) {
+          iceRestartAttemptRef.current = null;
+          setNotice("Audio recovery could not be started. Check your connection and try again.");
+        }
+      });
+    }, 1200);
+
+    return () => window.clearTimeout(timeout);
+  }, [
+    activeCall,
+    currentUserId,
+    signaling.sendOffer,
+    transport.connectionStatus,
+    transport.restartIce,
+  ]);
+
+  const [selectedOutputId, setSelectedOutputId] = useState("");
+  const [outputSelectionSupported, setOutputSelectionSupported] = useState(false);
+
+  useEffect(() => {
+    const audio = audioRef.current as (HTMLAudioElement & {
+      setSinkId?: (id: string) => Promise<void>;
+    }) | null;
+    setOutputSelectionSupported(Boolean(audio && typeof audio.setSinkId === "function"));
+  }, [activeCall?.id]);
+
+  const changeAudioOutput = useCallback(async (deviceId: string) => {
+    const audio = audioRef.current as (HTMLAudioElement & {
+      setSinkId?: (id: string) => Promise<void>;
+    }) | null;
+    if (!audio?.setSinkId) return;
+    try {
+      await audio.setSinkId(deviceId);
+      setSelectedOutputId(deviceId);
+    } catch {
+      setNotice("This speaker could not be selected. Your system default remains in use.");
+    }
+  }, []);
+
   const toggleMute = useCallback(() => {
     transport.setMuted(!transport.isMuted);
   }, [transport.isMuted, transport.setMuted]);
@@ -1005,6 +1068,91 @@ function AudioCallController({
   return (
     <>
       <audio ref={audioRef} autoPlay playsInline className="hidden" />
+
+      {activeCall ? (
+        <section
+          aria-label="Audio device and quality settings"
+          className="fixed bottom-24 left-1/2 z-[90] w-[min(92vw,22rem)] -translate-x-1/2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-xl"
+        >
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="font-medium text-[var(--foreground)]">Audio quality</span>
+            <span
+              className={
+                transport.qualityStatus === "poor"
+                  ? "text-red-500"
+                  : transport.qualityStatus === "unstable"
+                    ? "text-amber-600"
+                    : "text-[var(--muted-foreground)]"
+              }
+              role="status"
+              aria-live="polite"
+            >
+              {transport.qualityStatus === "good"
+                ? "Good"
+                : transport.qualityStatus === "unstable"
+                  ? "Unstable"
+                  : transport.qualityStatus === "poor"
+                    ? "Poor"
+                    : "Checking…"}
+            </span>
+          </div>
+          <label className="mb-2 block text-xs text-[var(--muted-foreground)]">
+            Microphone
+            <select
+              value={transport.selectedAudioInputId}
+              onChange={(event) => {
+                void transport.selectAudioInput(event.target.value).then((changed) => {
+                  if (!changed) setNotice("That microphone could not be selected. Your current microphone remains active.");
+                });
+              }}
+              className="mt-1 block w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-2 text-sm text-[var(--foreground)]"
+            >
+              {transport.audioInputDevices.map((device) => (
+                <option key={device.deviceId || "default-input"} value={device.deviceId}>
+                  {device.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {outputSelectionSupported ? (
+            <label className="block text-xs text-[var(--muted-foreground)]">
+              Speaker
+              <select
+                value={selectedOutputId}
+                onChange={(event) => void changeAudioOutput(event.target.value)}
+                className="mt-1 block w-full rounded-lg border border-[var(--border)] bg-[var(--background)] px-2 py-2 text-sm text-[var(--foreground)]"
+              >
+                {transport.audioOutputDevices.map((device) => (
+                  <option key={device.deviceId || "default-output"} value={device.deviceId}>
+                    {device.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Speaker selection is controlled by your device or browser.
+            </p>
+          )}
+          <div className="mt-2 grid grid-cols-3 gap-2 text-[10px] text-[var(--muted-foreground)]">
+            {([
+              ["Echo cancellation", transport.audioProcessingSettings.echoCancellation],
+              ["Noise suppression", transport.audioProcessingSettings.noiseSuppression],
+              ["Auto gain", transport.audioProcessingSettings.autoGainControl],
+            ] as const).map(([label, enabled]) => (
+              <div key={label} className="rounded-md bg-[var(--background)] px-2 py-1">
+                <span className="block">{label}</span>
+                <span className="font-medium text-[var(--foreground)]">
+                  {enabled === null ? "Not reported" : enabled ? "Enabled" : "Disabled"}
+                </span>
+              </div>
+            ))}
+          </div>
+          <p className="mt-2 text-[10px] text-[var(--muted-foreground)]">
+            These values reflect the browser's effective microphone track settings, not just the requested preferences.
+          </p>
+        </section>
+      ) : null}
 
       {!globalHost ? (
         <button
