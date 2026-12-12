@@ -16,7 +16,6 @@ import {
   FileText,
   Clock3,
   Pin,
-  PinOff,
 } from "lucide-react";
 
 import AgoreAvatar from "@/components/agore-avatar";
@@ -317,47 +316,6 @@ function PostCard({
             </Link>
           </div>
 
-          {canManagePin ? (
-            <div className="mt-3">
-              <button
-                type="button"
-                onClick={() => onTogglePin(post.id)}
-                disabled={pinLoadingPostId !== null}
-                aria-label={
-                  isPinned
-                    ? "Unpin post from profile"
-                    : "Pin post to profile"
-                }
-                aria-busy={isPinActionLoading}
-                className="inline-flex min-h-9 items-center justify-center gap-2 rounded-full border border-[var(--border)] px-3.5 py-2 text-xs font-semibold text-[var(--foreground)] transition hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {isPinActionLoading ? (
-                  <Loader2
-                    size={14}
-                    className="animate-spin"
-                    aria-hidden="true"
-                  />
-                ) : isPinned ? (
-                  <PinOff
-                    size={14}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Pin
-                    size={14}
-                    aria-hidden="true"
-                  />
-                )}
-
-                {isPinActionLoading
-                  ? "Updating…"
-                  : isPinned
-                    ? "Unpin from profile"
-                    : "Pin to profile"}
-              </button>
-            </div>
-          ) : null}
-
           <PostMedia media={post.post_media} />
 
           {interactionSummary === undefined ? (
@@ -371,6 +329,10 @@ function PostCard({
               initialContent={post.content}
               initialInteractionSummary={interactionSummary}
               isOwner={isOwner}
+              canPinToProfile={canManagePin}
+              isPinnedToProfile={isPinned}
+              pinLoading={isPinActionLoading}
+              onTogglePin={() => onTogglePin(post.id)}
               onPostUpdated={onPostUpdated}
               onPostDeleted={onPostDeleted}
             />
