@@ -233,7 +233,7 @@ export default function MediaMessageComposer({
           : "";
 
       setCurrentUserName(
-        displayName || user?.email || null,
+        displayName || "Someone",
       );
     }
 
