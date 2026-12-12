@@ -2,6 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+export type AudioCallQuality = "checking" | "good" | "unstable" | "poor";
+export type AudioDeviceOption = { deviceId: string; label: string };
+export type AudioProcessingSettings = {
+  echoCancellation: boolean | null;
+  noiseSuppression: boolean | null;
+  autoGainControl: boolean | null;
+};
+
 export type AudioConnectionStatus =
   | "idle"
   | "requesting-media"
@@ -32,6 +40,11 @@ type UseAudioCallWebRTCOptions = {
 
 const CALL_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function getRemoteIceUfrags(connection: RTCPeerConnection): string[] {
+  const sdp = connection.remoteDescription?.sdp;
+  return sdp ? Array.from(sdp.matchAll(/^a=ice-ufrag:([^\\r\\n]+)/gm), (match) => match[1]) : [];
+}
 
 function isRTCIceServer(value: unknown): value is RTCIceServer {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -181,6 +194,130 @@ export function useAudioCallWebRTC(
     Map<string, RTCIceCandidateInit[]>
   >(new Map());
 
+  const qualityIntervalRef = useRef<number | null>(null);
+  const isMutedRef = useRef(false);
+  const [qualityStatus, setQualityStatus] = useState<AudioCallQuality>("checking");
+  const [audioInputDevices, setAudioInputDevices] = useState<AudioDeviceOption[]>([]);
+  const [audioOutputDevices, setAudioOutputDevices] = useState<AudioDeviceOption[]>([]);
+  const [selectedAudioInputId, setSelectedAudioInputId] = useState("");
+  const [audioProcessingSettings, setAudioProcessingSettings] =
+    useState<AudioProcessingSettings>({
+      echoCancellation: null,
+      noiseSuppression: null,
+      autoGainControl: null,
+    });
+
+  const refreshAudioDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      setAudioInputDevices([
+        { deviceId: "", label: "System default microphone" },
+        ...devices.filter((d) => d.kind === "audioinput" && d.deviceId && d.deviceId !== "default")
+          .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Microphone \${i + 1}` })),
+      ]);
+      setAudioOutputDevices([
+        { deviceId: "", label: "System default speaker" },
+        ...devices.filter((d) => d.kind === "audiooutput" && d.deviceId && d.deviceId !== "default")
+          .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Speaker \${i + 1}` })),
+      ]);
+    } catch {
+      // Device selection is optional; the system default remains available.
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAudioDevices();
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.addEventListener) return;
+    const onDeviceChange = () => void refreshAudioDevices();
+    mediaDevices.addEventListener("devicechange", onDeviceChange);
+    return () => mediaDevices.removeEventListener("devicechange", onDeviceChange);
+  }, [refreshAudioDevices]);
+
+  const inspectProcessingSettings = useCallback((track: MediaStreamTrack) => {
+    const settings = track.getSettings();
+    setAudioProcessingSettings({
+      echoCancellation: typeof settings.echoCancellation === "boolean" ? settings.echoCancellation : null,
+      noiseSuppression: typeof settings.noiseSuppression === "boolean" ? settings.noiseSuppression : null,
+      autoGainControl: typeof settings.autoGainControl === "boolean" ? settings.autoGainControl : null,
+    });
+    setSelectedAudioInputId(settings.deviceId && settings.deviceId !== "default" ? settings.deviceId : "");
+  }, []);
+
+  const inspectQuality = useCallback(async (connection: RTCPeerConnection) => {
+    if (peerConnectionRef.current !== connection) return;
+    try {
+      const stats = await connection.getStats();
+      let jitter: number | null = null;
+      let loss: number | null = null;
+      let rtt: number | null = null;
+      stats.forEach((raw) => {
+        const stat = raw as RTCStats & {
+          kind?: string; mediaType?: string; jitter?: number;
+          packetsLost?: number; packetsReceived?: number;
+          currentRoundTripTime?: number; state?: string; selected?: boolean;
+          nominated?: boolean;
+        };
+        if (stat.type === "inbound-rtp" && (stat.kind === "audio" || stat.mediaType === "audio")) {
+          if (typeof stat.jitter === "number") jitter = stat.jitter * 1000;
+          if (typeof stat.packetsLost === "number" && typeof stat.packetsReceived === "number" &&
+              stat.packetsLost >= 0 && stat.packetsReceived >= 0 &&
+              stat.packetsLost + stat.packetsReceived > 0) {
+            loss = stat.packetsLost / (stat.packetsLost + stat.packetsReceived) * 100;
+          }
+        }
+        if (stat.type === "candidate-pair" && stat.state === "succeeded" &&
+            (stat.selected || stat.nominated) && typeof stat.currentRoundTripTime === "number") {
+          rtt = stat.currentRoundTripTime * 1000;
+        }
+      });
+      if (peerConnectionRef.current !== connection) return;
+      if (jitter === null && loss === null && rtt === null) setQualityStatus("checking");
+      else if ((jitter !== null && jitter > 60) || (loss !== null && loss > 5) || (rtt !== null && rtt > 500)) setQualityStatus("poor");
+      else if ((jitter !== null && jitter > 30) || (loss !== null && loss > 2) || (rtt !== null && rtt > 300)) setQualityStatus("unstable");
+      else setQualityStatus("good");
+    } catch {
+      if (peerConnectionRef.current === connection) setQualityStatus("checking");
+    }
+  }, []);
+
+  const selectAudioInput = useCallback(async (deviceId: string): Promise<boolean> => {
+    const connection = peerConnectionRef.current;
+    const currentStream = localStreamRef.current;
+    if (!connection || !currentStream || !navigator.mediaDevices?.getUserMedia) return false;
+    let replacement: MediaStream | null = null;
+    try {
+      replacement = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      const track = replacement.getAudioTracks()[0];
+      const sender = connection.getSenders().find((item) => item.track?.kind === "audio");
+      if (!track || !sender || peerConnectionRef.current !== connection) {
+        replacement.getTracks().forEach((item) => item.stop());
+        return false;
+      }
+      await sender.replaceTrack(track);
+      track.enabled = !isMutedRef.current;
+      const nextStream = new MediaStream([track]);
+      localStreamRef.current = nextStream;
+      setLocalStream(nextStream);
+      inspectProcessingSettings(track);
+      currentStream.getTracks().forEach((item) => item.stop());
+      void refreshAudioDevices();
+      return true;
+    } catch {
+      replacement?.getTracks().forEach((item) => item.stop());
+      return false;
+    }
+  }, [inspectProcessingSettings, refreshAudioDevices]);
+
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [connectionStatus, setConnectionStatus] =
@@ -215,8 +352,11 @@ export function useAudioCallWebRTC(
 
     localStreamRef.current = stream;
     setLocalStream(stream);
+    const track = stream.getAudioTracks()[0];
+    if (track) inspectProcessingSettings(track);
+    void refreshAudioDevices();
     return stream;
-  }, []);
+  }, [inspectProcessingSettings, refreshAudioDevices]);
 
   const flushQueuedIceCandidates = useCallback(async (callId: string) => {
     const connection = peerConnectionRef.current;
@@ -232,7 +372,15 @@ export function useAudioCallWebRTC(
     const queued = pendingIceCandidatesRef.current.get(callId) ?? [];
     pendingIceCandidatesRef.current.delete(callId);
 
+    const remoteUfrags = getRemoteIceUfrags(connection);
     for (const candidate of queued) {
+      if (
+        candidate.usernameFragment &&
+        remoteUfrags.length > 0 &&
+        !remoteUfrags.includes(candidate.usernameFragment)
+      ) {
+        continue;
+      }
       try {
         await connection.addIceCandidate(candidate);
       } catch (candidateError) {
@@ -244,6 +392,11 @@ export function useAudioCallWebRTC(
   const closePeerConnection = useCallback(() => {
     const connection = peerConnectionRef.current;
     peerConnectionRef.current = null;
+
+    if (qualityIntervalRef.current !== null) {
+      window.clearInterval(qualityIntervalRef.current);
+      qualityIntervalRef.current = null;
+    }
 
     if (connection) {
       connection.onicecandidate = null;
@@ -400,6 +553,12 @@ export function useAudioCallWebRTC(
           case "connected":
             setConnectionStatus("connected");
             setError(null);
+            setQualityStatus("checking");
+            void inspectQuality(connection);
+            if (qualityIntervalRef.current !== null) window.clearInterval(qualityIntervalRef.current);
+            qualityIntervalRef.current = window.setInterval(() => {
+              void inspectQuality(connection);
+            }, 5000);
             break;
           case "connecting":
             setConnectionStatus("connecting");
@@ -409,10 +568,9 @@ export function useAudioCallWebRTC(
             setError("The audio connection was interrupted. Trying to recover…");
             break;
           case "failed":
-            setConnectionStatus("error");
-            setError(
-              "A direct audio connection could not be established. Check the network and try again.",
-            );
+            setConnectionStatus("reconnecting");
+            setQualityStatus("checking");
+            setError("The audio route failed. Attempting network recovery…");
             break;
           case "closed":
             setConnectionStatus("idle");
@@ -425,7 +583,7 @@ export function useAudioCallWebRTC(
 
       return connection;
     },
-    [conversationId, getLocalMedia],
+    [conversationId, getLocalMedia, inspectQuality],
   );
 
   const startOutgoingCall = useCallback(
@@ -507,6 +665,32 @@ export function useAudioCallWebRTC(
         return false;
       }
 
+      const existingConnection = peerConnectionRef.current;
+      if (activeCallIdRef.current === callId && existingConnection) {
+        try {
+          if (existingConnection.signalingState !== "stable") return false;
+          await existingConnection.setRemoteDescription({ type: "offer", sdp: offerSdp });
+          await flushQueuedIceCandidates(callId);
+          const answer = await existingConnection.createAnswer();
+          await existingConnection.setLocalDescription(answer);
+          if (peerConnectionRef.current !== existingConnection ||
+              activeCallIdRef.current !== callId ||
+              !existingConnection.localDescription?.sdp) return false;
+          const sent = await sendAnswer(callId, {
+            type: "answer",
+            sdp: existingConnection.localDescription.sdp,
+          });
+          if (!sent) throw new Error("The audio recovery answer could not be delivered.");
+          setConnectionStatus("connecting");
+          setQualityStatus("checking");
+          setError(null);
+          return true;
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : "The audio connection could not be renegotiated.");
+          return false;
+        }
+      }
+
       if (activeCallIdRef.current || peerConnectionRef.current) {
         setError("Another audio call is already active on this device.");
         return false;
@@ -564,6 +748,32 @@ export function useAudioCallWebRTC(
     [cleanup, createPeerConnection, flushQueuedIceCandidates],
   );
 
+  const restartIce = useCallback(async (sendOffer: SendOffer): Promise<boolean> => {
+    const connection = peerConnectionRef.current;
+    const callId = activeCallIdRef.current;
+    if (!connection || !callId || connection.signalingState !== "stable") return false;
+    try {
+      connection.restartIce();
+      const offer = await connection.createOffer();
+      await connection.setLocalDescription(offer);
+      if (peerConnectionRef.current !== connection || activeCallIdRef.current !== callId ||
+          !connection.localDescription?.sdp) return false;
+      const sent = await sendOffer(callId, {
+        type: "offer",
+        sdp: connection.localDescription.sdp,
+      });
+      if (!sent) throw new Error("The network recovery offer could not be delivered.");
+      setConnectionStatus("reconnecting");
+      setQualityStatus("checking");
+      setError("The audio connection was interrupted. Trying to recover…");
+      return true;
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The audio connection could not be restarted.");
+      setConnectionStatus("error");
+      return false;
+    }
+  }, []);
+
   const receiveAnswer = useCallback(
     async (callId: string, answerSdp: string): Promise<boolean> => {
       const connection = peerConnectionRef.current;
@@ -617,7 +827,13 @@ export function useAudioCallWebRTC(
 
       const connection = peerConnectionRef.current;
 
-      if (!connection || !connection.remoteDescription) {
+      const remoteUfrags = connection ? getRemoteIceUfrags(connection) : [];
+      const candidateForNewIceGeneration =
+        typeof candidate.usernameFragment === "string" &&
+        remoteUfrags.length > 0 &&
+        !remoteUfrags.includes(candidate.usernameFragment);
+
+      if (!connection || !connection.remoteDescription || candidateForNewIceGeneration) {
         const queued = pendingIceCandidatesRef.current.get(callId) ?? [];
 
         if (
@@ -649,6 +865,7 @@ export function useAudioCallWebRTC(
   );
 
   const setMuted = useCallback((muted: boolean) => {
+    isMutedRef.current = muted;
     localStreamRef.current?.getAudioTracks().forEach((track) => {
       track.enabled = !muted;
     });
@@ -682,8 +899,16 @@ export function useAudioCallWebRTC(
     acceptIncomingCall,
     receiveAnswer,
     receiveIceCandidate,
+    restartIce,
     setMuted,
     cleanup,
+    qualityStatus,
+    audioInputDevices,
+    audioOutputDevices,
+    selectedAudioInputId,
+    audioProcessingSettings,
+    refreshAudioDevices,
+    selectAudioInput,
   };
 }
 
