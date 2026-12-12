@@ -43,7 +43,7 @@ const CALL_ID_PATTERN =
 
 function getRemoteIceUfrags(connection: RTCPeerConnection): string[] {
   const sdp = connection.remoteDescription?.sdp;
-  return sdp ? Array.from(sdp.matchAll(/^a=ice-ufrag:([^\\r\\n]+)/gm), (match) => match[1]) : [];
+  return sdp ? Array.from(sdp.matchAll(/^a=ice-ufrag:([^\r\n]+)/gm), (match) => match[1]) : [];
 }
 
 function isRTCIceServer(value: unknown): value is RTCIceServer {
