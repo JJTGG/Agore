@@ -287,6 +287,7 @@ export function useAudioCallWebRTC(
     const connection = peerConnectionRef.current;
     const currentStream = localStreamRef.current;
     if (!connection || !currentStream || !navigator.mediaDevices?.getUserMedia) return false;
+    const selectionId = ++audioInputSelectionRef.current;
     let replacement: MediaStream | null = null;
     try {
       replacement = await navigator.mediaDevices.getUserMedia({
@@ -304,7 +305,11 @@ export function useAudioCallWebRTC(
         replacement.getTracks().forEach((item) => item.stop());
         return false;
       }
-      const selectionId = ++audioInputSelectionRef.current;
+      if (audioInputSelectionRef.current !== selectionId) {
+        replacement.getTracks().forEach((item) => item.stop());
+        return false;
+      }
+
       await sender.replaceTrack(track);
 
       // The call or microphone selection may have changed while replaceTrack
