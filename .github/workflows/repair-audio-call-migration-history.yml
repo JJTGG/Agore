@@ -302,9 +302,9 @@ jobs:
               (
                 SELECT count(*) = 1 AND bool_and(
                   p.prosecdef
-                  AND p.provolatile = 's'
+                  AND p.provolatile = 'v'
                   AND p.proconfig @> ARRAY['search_path=pg_catalog, public, private']
-                  AND pg_get_function_identity_arguments(p.oid) = 'uuid, uuid'
+                  AND pg_get_function_identity_arguments(p.oid) = 'p_conversation_id uuid, p_user_id uuid'
                   AND p.prosrc LIKE '%conversation%'
                   AND p.prosrc LIKE '%block%'
                 )
