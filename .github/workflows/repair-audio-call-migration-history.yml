@@ -98,6 +98,23 @@ jobs:
           WITH target AS (
             SELECT to_regclass('public.conversation_calls') AS table_oid
           ),
+          expected_columns(
+            column_name, udt_name, is_nullable, default_fragment
+          ) AS (
+            VALUES
+              ('id', 'uuid', 'NO', 'gen_random_uuid'),
+              ('conversation_id', 'uuid', 'NO', NULL),
+              ('caller_id', 'uuid', 'NO', NULL),
+              ('callee_id', 'uuid', 'NO', NULL),
+              ('status', 'text', 'NO', '''ringing'''),
+              ('created_at', 'timestamptz', 'NO', 'now()'),
+              ('answered_at', 'timestamptz', 'YES', NULL),
+              ('ended_at', 'timestamptz', 'YES', NULL),
+              ('duration_seconds', 'int4', 'YES', NULL),
+              ('ended_by', 'uuid', 'YES', NULL),
+              ('failure_reason', 'text', 'YES', NULL),
+              ('updated_at', 'timestamptz', 'NO', 'now()')
+          ),
           checks AS (
             SELECT
               EXISTS (
@@ -112,26 +129,51 @@ jobs:
               ) AS table_and_rls_ok,
               (
                 SELECT count(*) = 12
-                FROM information_schema.columns
-                WHERE table_schema = 'public'
-                  AND table_name = 'conversation_calls'
-                  AND column_name IN (
-                    'id',
-                    'conversation_id',
-                    'caller_id',
-                    'callee_id',
-                    'status',
-                    'created_at',
-                    'answered_at',
-                    'ended_at',
-                    'duration_seconds',
-                    'ended_by',
-                    'failure_reason',
-                    'updated_at'
+                  AND bool_and(
+                    actual.udt_name = expected.udt_name
+                    AND actual.is_nullable = expected.is_nullable
+                    AND (
+                      expected.default_fragment IS NULL
+                      OR position(
+                        expected.default_fragment IN COALESCE(actual.column_default, '')
+                      ) > 0
+                    )
                   )
+                FROM expected_columns AS expected
+                LEFT JOIN information_schema.columns AS actual
+                  ON actual.table_schema = 'public'
+                 AND actual.table_name = 'conversation_calls'
+                 AND actual.column_name = expected.column_name
               ) AS columns_ok,
               (
-                SELECT count(*) = 8 AND bool_and(convalidated)
+                SELECT count(*) = 8 AND bool_and(
+                  convalidated
+                  AND CASE conname
+                    WHEN 'conversation_calls_distinct_participants'
+                      THEN pg_get_constraintdef(oid) LIKE '%caller_id <> callee_id%'
+                    WHEN 'conversation_calls_valid_ender'
+                      THEN pg_get_constraintdef(oid) LIKE '%ended_by IS NULL%'
+                       AND pg_get_constraintdef(oid) LIKE '%caller_id%'
+                       AND pg_get_constraintdef(oid) LIKE '%callee_id%'
+                    WHEN 'conversation_calls_answered_status'
+                      THEN pg_get_constraintdef(oid) LIKE '%status%'
+                       AND pg_get_constraintdef(oid) LIKE '%answered_at IS NOT NULL%'
+                    WHEN 'conversation_calls_terminal_timestamp'
+                      THEN pg_get_constraintdef(oid) LIKE '%ended_at IS NOT NULL%'
+                       AND pg_get_constraintdef(oid) LIKE '%completed%'
+                    WHEN 'conversation_calls_valid_timing'
+                      THEN pg_get_constraintdef(oid) LIKE '%ended_at >= answered_at%'
+                    WHEN 'conversation_calls_status_check'
+                      THEN pg_get_constraintdef(oid) LIKE '%ringing%'
+                       AND pg_get_constraintdef(oid) LIKE '%accepted%'
+                       AND pg_get_constraintdef(oid) LIKE '%failed%'
+                    WHEN 'conversation_calls_duration_seconds_check'
+                      THEN pg_get_constraintdef(oid) LIKE '%duration_seconds >= 0%'
+                    WHEN 'conversation_calls_failure_reason_check'
+                      THEN pg_get_constraintdef(oid) LIKE '%char_length(failure_reason) <= 240%'
+                    ELSE false
+                  END
+                )
                 FROM pg_constraint
                 WHERE conrelid = (SELECT table_oid FROM target)
                   AND contype = 'c'
@@ -147,7 +189,22 @@ jobs:
                   )
               ) AS checks_ok,
               (
-                SELECT count(*) = 4
+                SELECT count(*) = 4 AND bool_and(
+                  CASE indexname
+                    WHEN 'conversation_calls_conversation_history_idx'
+                      THEN indexdef LIKE '%(conversation_id, created_at DESC)%'
+                    WHEN 'conversation_calls_participant_history_idx'
+                      THEN indexdef LIKE '%(caller_id, created_at DESC)%'
+                    WHEN 'conversation_calls_recipient_history_idx'
+                      THEN indexdef LIKE '%(callee_id, created_at DESC)%'
+                    WHEN 'conversation_calls_one_active_per_conversation_idx'
+                      THEN indexdef LIKE '%UNIQUE INDEX%'
+                       AND indexdef LIKE '%(conversation_id)%'
+                       AND indexdef LIKE '%ringing%'
+                       AND indexdef LIKE '%accepted%'
+                    ELSE false
+                  END
+                )
                 FROM pg_indexes
                 WHERE schemaname = 'public'
                   AND tablename = 'conversation_calls'
@@ -159,7 +216,24 @@ jobs:
                   )
               ) AS indexes_ok,
               (
-                SELECT count(*) = 4
+                SELECT count(*) = 4 AND bool_and(
+                  CASE conname
+                    WHEN 'conversation_calls_conversation_id_fkey'
+                      THEN confrelid = 'public.conversations'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (conversation_id)%'
+                       AND pg_get_constraintdef(oid) LIKE '%ON DELETE CASCADE%'
+                    WHEN 'conversation_calls_caller_id_fkey'
+                      THEN confrelid = 'public.profiles'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (caller_id)%'
+                    WHEN 'conversation_calls_callee_id_fkey'
+                      THEN confrelid = 'public.profiles'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (callee_id)%'
+                    WHEN 'conversation_calls_ended_by_fkey'
+                      THEN confrelid = 'public.profiles'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (ended_by)%'
+                    ELSE false
+                  END
+                )
                 FROM pg_constraint
                 WHERE conrelid = (SELECT table_oid FROM target)
                   AND contype = 'f'
@@ -172,6 +246,7 @@ jobs:
               ) AS foreign_keys_ok,
               (
                 SELECT count(*) = 1
+                  AND bool_and(pg_get_constraintdef(oid) LIKE '%PRIMARY KEY (id)%')
                 FROM pg_constraint
                 WHERE conrelid = (SELECT table_oid FROM target)
                   AND contype = 'p'
@@ -194,41 +269,49 @@ jobs:
                 AND has_table_privilege('service_role', 'public.conversation_calls', 'DELETE')
               ) AS service_role_grants_ok,
               (
-                SELECT count(*) = 2
+                SELECT count(*) = 2 AND bool_and(
+                  roles @> ARRAY['authenticated']::name[]
+                  AND CASE policyname
+                    WHEN 'agore_audio_calls_receive_direct_member'
+                      THEN cmd = 'SELECT'
+                       AND qual LIKE '%extension = ''broadcast''%'
+                       AND qual LIKE '%conversation:[0-9a-fA-F-]{36}:call%'
+                       AND qual LIKE '%private.agore_direct_conversation_blocked%'
+                       AND qual LIKE '%cm.left_at IS NULL%'
+                       AND qual LIKE '%c.type = ''direct''%'
+                       AND qual LIKE '%realtime.topic()%'
+                    WHEN 'agore_audio_calls_send_direct_member'
+                      THEN cmd = 'INSERT'
+                       AND with_check LIKE '%extension = ''broadcast''%'
+                       AND with_check LIKE '%conversation:[0-9a-fA-F-]{36}:call%'
+                       AND with_check LIKE '%private.agore_direct_conversation_blocked%'
+                       AND with_check LIKE '%cm.left_at IS NULL%'
+                       AND with_check LIKE '%c.type = ''direct''%'
+                       AND with_check LIKE '%realtime.topic()%'
+                    ELSE false
+                  END
+                )
                 FROM pg_policies
                 WHERE schemaname = 'realtime'
                   AND tablename = 'messages'
-                  AND (
-                    (
-                      policyname = 'agore_audio_calls_receive_direct_member'
-                      AND cmd = 'SELECT'
-                      AND qual LIKE '%extension = ''broadcast''%'
-                      AND qual LIKE '%private.agore_direct_conversation_blocked%'
-                      AND qual LIKE '%cm.left_at IS NULL%'
-                      AND qual LIKE '%c.type = ''direct''%'
-                      AND qual LIKE '%realtime.topic()%'
-                    )
-                    OR (
-                      policyname = 'agore_audio_calls_send_direct_member'
-                      AND cmd = 'INSERT'
-                      AND with_check LIKE '%extension = ''broadcast''%'
-                      AND with_check LIKE '%private.agore_direct_conversation_blocked%'
-                      AND with_check LIKE '%cm.left_at IS NULL%'
-                      AND with_check LIKE '%c.type = ''direct''%'
-                      AND with_check LIKE '%realtime.topic()%'
-                    )
+                  AND policyname IN (
+                    'agore_audio_calls_receive_direct_member',
+                    'agore_audio_calls_send_direct_member'
                   )
               ) AS realtime_policies_ok,
               (
-                SELECT EXISTS (
-                  SELECT 1
-                  FROM pg_proc AS p
-                  JOIN pg_namespace AS n ON n.oid = p.pronamespace
-                  WHERE n.nspname = 'private'
-                    AND p.proname = 'agore_direct_conversation_blocked'
-                    AND p.prosecdef
-                    AND p.proconfig @> ARRAY['search_path=pg_catalog, public, private']
+                SELECT count(*) = 1 AND bool_and(
+                  p.prosecdef
+                  AND p.provolatile = 's'
+                  AND p.proconfig @> ARRAY['search_path=pg_catalog, public, private']
+                  AND pg_get_function_identity_arguments(p.oid) = 'uuid, uuid'
+                  AND p.prosrc LIKE '%conversation%'
+                  AND p.prosrc LIKE '%block%'
                 )
+                FROM pg_proc AS p
+                JOIN pg_namespace AS n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'private'
+                  AND p.proname = 'agore_direct_conversation_blocked'
               ) AS blocked_function_ok
           )
           SELECT CASE
@@ -246,7 +329,7 @@ jobs:
             THEN 'READY_TO_REPAIR'
             ELSE 'SCHEMA_NOT_VERIFIED'
           END AS preflight_status
-          FROM checks;
+
           SQL
 
           supabase db query \
