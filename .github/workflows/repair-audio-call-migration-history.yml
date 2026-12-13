@@ -1,0 +1,400 @@
+name: Repair audio-call migration history
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Enter the exact confirmation phrase to authorize the history-only repair.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agore-production-audio-call-migration-history
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    name: Verify and repair the audio-call migration ledger entry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+
+    env:
+      PROJECT_REF: ixoqeiyjhnfyhmhpptnw
+      MIGRATION_VERSION: '20261012125500'
+      MIGRATION_FILE: 20261012125500_agore_one_to_one_audio_calls_v0.sql
+      CONFIRMATION: ${{ inputs.confirmation }}
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+
+    steps:
+      - name: Check out the selected branch
+        uses: actions/checkout@v7
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 3.6.0
+
+      - name: Validate confirmation and required credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$CONFIRMATION" != "APPLY AUDIO CALL LEDGER REPAIR" ]]; then
+            echo "The required confirmation phrase was not supplied."
+            exit 1
+          fi
+
+          : "${SUPABASE_ACCESS_TOKEN:?Missing production environment secret SUPABASE_ACCESS_TOKEN}"
+          : "${SUPABASE_DB_PASSWORD:?Missing production environment secret SUPABASE_DB_PASSWORD}"
+
+          echo "Confirmation and required credentials are present."
+
+      - name: Prepare an isolated Supabase work directory
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          workdir="${RUNNER_TEMP}/agore-audio-call-ledger-repair"
+          rm -rf "$workdir"
+          mkdir -p "$workdir"
+
+          supabase init --workdir "$workdir"
+          mkdir -p "$workdir/supabase/migrations"
+
+          source_file="supabase/migrations/${MIGRATION_FILE}"
+          if [[ ! -f "$source_file" ]]; then
+            echo "Expected migration source is missing: $source_file"
+            exit 1
+          fi
+
+          cp "$source_file" "$workdir/supabase/migrations/${MIGRATION_FILE}"
+          echo "SUPABASE_WORKDIR=$workdir" >> "$GITHUB_ENV"
+
+          echo "Prepared isolated work directory with only the target migration."
+
+      - name: Link the explicitly identified production project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          supabase link \
+            --project-ref "$PROJECT_REF" \
+            --workdir "$SUPABASE_WORKDIR"
+
+      - name: Verify the production schema before changing migration history
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          preflight_sql="${RUNNER_TEMP}/agore-audio-call-preflight.sql"
+          preflight_output="${RUNNER_TEMP}/agore-audio-call-preflight.csv"
+
+          cat > "$preflight_sql" <<SQL
+          WITH target AS (
+            SELECT to_regclass('public.conversation_calls') AS table_oid
+          ),
+          expected_columns(
+            column_name, udt_name, is_nullable, default_fragment
+          ) AS (
+            VALUES
+              ('id', 'uuid', 'NO', 'gen_random_uuid'),
+              ('conversation_id', 'uuid', 'NO', NULL),
+              ('caller_id', 'uuid', 'NO', NULL),
+              ('callee_id', 'uuid', 'NO', NULL),
+              ('status', 'text', 'NO', '''ringing'''),
+              ('created_at', 'timestamptz', 'NO', 'now()'),
+              ('answered_at', 'timestamptz', 'YES', NULL),
+              ('ended_at', 'timestamptz', 'YES', NULL),
+              ('duration_seconds', 'int4', 'YES', NULL),
+              ('ended_by', 'uuid', 'YES', NULL),
+              ('failure_reason', 'text', 'YES', NULL),
+              ('updated_at', 'timestamptz', 'NO', 'now()')
+          ),
+          checks AS (
+            SELECT
+              EXISTS (
+                SELECT 1
+                FROM supabase_migrations.schema_migrations
+                WHERE version = '${MIGRATION_VERSION}'
+              ) AS ledger_recorded,
+              (
+                SELECT c.relkind = 'r' AND c.relrowsecurity
+                FROM pg_class AS c
+                WHERE c.oid = (SELECT table_oid FROM target)
+              ) AS table_and_rls_ok,
+              (
+                SELECT count(*) = 12
+                  AND bool_and(
+                    actual.udt_name = expected.udt_name
+                    AND actual.is_nullable = expected.is_nullable
+                    AND (
+                      expected.default_fragment IS NULL
+                      OR position(
+                        expected.default_fragment IN COALESCE(actual.column_default, '')
+                      ) > 0
+                    )
+                  )
+                FROM expected_columns AS expected
+                LEFT JOIN information_schema.columns AS actual
+                  ON actual.table_schema = 'public'
+                 AND actual.table_name = 'conversation_calls'
+                 AND actual.column_name = expected.column_name
+              ) AS columns_ok,
+              (
+                SELECT count(*) = 8 AND bool_and(
+                  convalidated
+                  AND CASE conname
+                    WHEN 'conversation_calls_distinct_participants'
+                      THEN pg_get_constraintdef(oid) LIKE '%caller_id <> callee_id%'
+                    WHEN 'conversation_calls_valid_ender'
+                      THEN pg_get_constraintdef(oid) LIKE '%ended_by IS NULL%'
+                       AND pg_get_constraintdef(oid) LIKE '%caller_id%'
+                       AND pg_get_constraintdef(oid) LIKE '%callee_id%'
+                    WHEN 'conversation_calls_answered_status'
+                      THEN pg_get_constraintdef(oid) LIKE '%status%'
+                       AND pg_get_constraintdef(oid) LIKE '%answered_at IS NOT NULL%'
+                    WHEN 'conversation_calls_terminal_timestamp'
+                      THEN pg_get_constraintdef(oid) LIKE '%ended_at IS NOT NULL%'
+                       AND pg_get_constraintdef(oid) LIKE '%completed%'
+                    WHEN 'conversation_calls_valid_timing'
+                      THEN pg_get_constraintdef(oid) LIKE '%ended_at >= answered_at%'
+                    WHEN 'conversation_calls_status_check'
+                      THEN pg_get_constraintdef(oid) LIKE '%ringing%'
+                       AND pg_get_constraintdef(oid) LIKE '%accepted%'
+                       AND pg_get_constraintdef(oid) LIKE '%failed%'
+                    WHEN 'conversation_calls_duration_seconds_check'
+                      THEN pg_get_constraintdef(oid) LIKE '%duration_seconds >= 0%'
+                    WHEN 'conversation_calls_failure_reason_check'
+                      THEN pg_get_constraintdef(oid) LIKE '%char_length(failure_reason) <= 240%'
+                    ELSE false
+                  END
+                )
+                FROM pg_constraint
+                WHERE conrelid = (SELECT table_oid FROM target)
+                  AND contype = 'c'
+                  AND conname IN (
+                    'conversation_calls_answered_status',
+                    'conversation_calls_distinct_participants',
+                    'conversation_calls_duration_seconds_check',
+                    'conversation_calls_failure_reason_check',
+                    'conversation_calls_status_check',
+                    'conversation_calls_terminal_timestamp',
+                    'conversation_calls_valid_ender',
+                    'conversation_calls_valid_timing'
+                  )
+              ) AS checks_ok,
+              (
+                SELECT count(*) = 4 AND bool_and(
+                  CASE indexname
+                    WHEN 'conversation_calls_conversation_history_idx'
+                      THEN indexdef LIKE '%(conversation_id, created_at DESC)%'
+                    WHEN 'conversation_calls_participant_history_idx'
+                      THEN indexdef LIKE '%(caller_id, created_at DESC)%'
+                    WHEN 'conversation_calls_recipient_history_idx'
+                      THEN indexdef LIKE '%(callee_id, created_at DESC)%'
+                    WHEN 'conversation_calls_one_active_per_conversation_idx'
+                      THEN indexdef LIKE '%UNIQUE INDEX%'
+                       AND indexdef LIKE '%(conversation_id)%'
+                       AND indexdef LIKE '%ringing%'
+                       AND indexdef LIKE '%accepted%'
+                    ELSE false
+                  END
+                )
+                FROM pg_indexes
+                WHERE schemaname = 'public'
+                  AND tablename = 'conversation_calls'
+                  AND indexname IN (
+                    'conversation_calls_conversation_history_idx',
+                    'conversation_calls_participant_history_idx',
+                    'conversation_calls_recipient_history_idx',
+                    'conversation_calls_one_active_per_conversation_idx'
+                  )
+              ) AS indexes_ok,
+              (
+                SELECT count(*) = 4 AND bool_and(
+                  CASE conname
+                    WHEN 'conversation_calls_conversation_id_fkey'
+                      THEN confrelid = 'public.conversations'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (conversation_id)%'
+                       AND pg_get_constraintdef(oid) LIKE '%ON DELETE CASCADE%'
+                    WHEN 'conversation_calls_caller_id_fkey'
+                      THEN confrelid = 'public.profiles'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (caller_id)%'
+                    WHEN 'conversation_calls_callee_id_fkey'
+                      THEN confrelid = 'public.profiles'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (callee_id)%'
+                    WHEN 'conversation_calls_ended_by_fkey'
+                      THEN confrelid = 'public.profiles'::regclass
+                       AND pg_get_constraintdef(oid) LIKE '%FOREIGN KEY (ended_by)%'
+                    ELSE false
+                  END
+                )
+                FROM pg_constraint
+                WHERE conrelid = (SELECT table_oid FROM target)
+                  AND contype = 'f'
+                  AND conname IN (
+                    'conversation_calls_callee_id_fkey',
+                    'conversation_calls_caller_id_fkey',
+                    'conversation_calls_conversation_id_fkey',
+                    'conversation_calls_ended_by_fkey'
+                  )
+              ) AS foreign_keys_ok,
+              (
+                SELECT count(*) = 1
+                  AND bool_and(pg_get_constraintdef(oid) LIKE '%PRIMARY KEY (id)%')
+                FROM pg_constraint
+                WHERE conrelid = (SELECT table_oid FROM target)
+                  AND contype = 'p'
+                  AND conname = 'conversation_calls_pkey'
+              ) AS primary_key_ok,
+              (
+                NOT has_table_privilege('anon', 'public.conversation_calls', 'SELECT')
+                AND NOT has_table_privilege('anon', 'public.conversation_calls', 'INSERT')
+                AND NOT has_table_privilege('anon', 'public.conversation_calls', 'UPDATE')
+                AND NOT has_table_privilege('anon', 'public.conversation_calls', 'DELETE')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'SELECT')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'INSERT')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'UPDATE')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'DELETE')
+              ) AS public_grants_ok,
+              (
+                has_table_privilege('service_role', 'public.conversation_calls', 'SELECT')
+                AND has_table_privilege('service_role', 'public.conversation_calls', 'INSERT')
+                AND has_table_privilege('service_role', 'public.conversation_calls', 'UPDATE')
+                AND has_table_privilege('service_role', 'public.conversation_calls', 'DELETE')
+              ) AS service_role_grants_ok,
+              (
+                SELECT count(*) = 2 AND bool_and(
+                  roles @> ARRAY['authenticated']::name[]
+                  AND CASE policyname
+                    WHEN 'agore_audio_calls_receive_direct_member'
+                      THEN cmd = 'SELECT'
+                       AND qual LIKE '%extension = ''broadcast''%'
+                       AND qual LIKE '%conversation:[0-9a-fA-F-]{36}:call%'
+                       AND qual LIKE '%private.agore_direct_conversation_blocked%'
+                       AND qual LIKE '%cm.left_at IS NULL%'
+                       AND qual LIKE '%c.type = ''direct''%'
+                       AND qual LIKE '%realtime.topic()%'
+                    WHEN 'agore_audio_calls_send_direct_member'
+                      THEN cmd = 'INSERT'
+                       AND with_check LIKE '%extension = ''broadcast''%'
+                       AND with_check LIKE '%conversation:[0-9a-fA-F-]{36}:call%'
+                       AND with_check LIKE '%private.agore_direct_conversation_blocked%'
+                       AND with_check LIKE '%cm.left_at IS NULL%'
+                       AND with_check LIKE '%c.type = ''direct''%'
+                       AND with_check LIKE '%realtime.topic()%'
+                    ELSE false
+                  END
+                )
+                FROM pg_policies
+                WHERE schemaname = 'realtime'
+                  AND tablename = 'messages'
+                  AND policyname IN (
+                    'agore_audio_calls_receive_direct_member',
+                    'agore_audio_calls_send_direct_member'
+                  )
+              ) AS realtime_policies_ok,
+              (
+                SELECT count(*) = 1 AND bool_and(
+                  p.prosecdef
+                  AND p.provolatile = 'v'
+                  AND p.proconfig @> ARRAY['search_path=pg_catalog, public, private']
+                  AND pg_get_function_identity_arguments(p.oid) = 'p_conversation_id uuid, p_user_id uuid'
+                  AND p.prosrc LIKE '%conversation%'
+                  AND p.prosrc LIKE '%block%'
+                )
+                FROM pg_proc AS p
+                JOIN pg_namespace AS n ON n.oid = p.pronamespace
+                WHERE n.nspname = 'private'
+                  AND p.proname = 'agore_direct_conversation_blocked'
+              ) AS blocked_function_ok
+          )
+          SELECT CASE
+            WHEN ledger_recorded THEN 'ALREADY_RECORDED'
+            WHEN COALESCE(table_and_rls_ok, false)
+              AND COALESCE(columns_ok, false)
+              AND COALESCE(checks_ok, false)
+              AND COALESCE(indexes_ok, false)
+              AND COALESCE(foreign_keys_ok, false)
+              AND COALESCE(primary_key_ok, false)
+              AND COALESCE(public_grants_ok, false)
+              AND COALESCE(service_role_grants_ok, false)
+              AND COALESCE(realtime_policies_ok, false)
+              AND COALESCE(blocked_function_ok, false)
+            THEN 'READY_TO_REPAIR'
+            ELSE 'SCHEMA_NOT_VERIFIED'
+          END AS preflight_status
+
+          SQL
+
+          supabase db query \
+            --remote \
+            --read-only \
+            --output csv \
+            --file "$preflight_sql" \
+            --workdir "$SUPABASE_WORKDIR" \
+            | tee "$preflight_output"
+
+          if grep -Fq 'ALREADY_RECORDED' "$preflight_output"; then
+            echo "The migration version is already in the production ledger. No repair is needed."
+            echo "REPAIR_REQUIRED=false" >> "$GITHUB_ENV"
+          elif grep -Fq 'READY_TO_REPAIR' "$preflight_output"; then
+            echo "Production schema checks passed; history-only repair is permitted."
+            echo "REPAIR_REQUIRED=true" >> "$GITHUB_ENV"
+          else
+            echo "Production schema did not pass the required preflight. Refusing to change migration history."
+            exit 1
+          fi
+
+      - name: Mark the verified migration version as applied
+        if: env.REPAIR_REQUIRED == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          supabase migration repair "$MIGRATION_VERSION" \
+            --status applied \
+            --remote \
+            --yes \
+            --workdir "$SUPABASE_WORKDIR"
+
+      - name: Verify the migration ledger after the repair
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          verification_sql="${RUNNER_TEMP}/agore-audio-call-verification.sql"
+          verification_output="${RUNNER_TEMP}/agore-audio-call-verification.csv"
+
+          cat > "$verification_sql" <<SQL
+          SELECT CASE
+            WHEN EXISTS (
+              SELECT 1
+              FROM supabase_migrations.schema_migrations
+              WHERE version = '${MIGRATION_VERSION}'
+            ) THEN 'LEDGER_REPAIR_VERIFIED'
+            ELSE 'LEDGER_REPAIR_MISSING'
+          END AS verification_status;
+          SQL
+
+          supabase db query \
+            --remote \
+            --read-only \
+            --output csv \
+            --file "$verification_sql" \
+            --workdir "$SUPABASE_WORKDIR" \
+            | tee "$verification_output"
+
+          if ! grep -Fq 'LEDGER_REPAIR_VERIFIED' "$verification_output"; then
+            echo "The migration ledger does not contain the expected version after the repair."
+            exit 1
+          fi
+
+          supabase migration list \
+            --remote \
+            --workdir "$SUPABASE_WORKDIR"

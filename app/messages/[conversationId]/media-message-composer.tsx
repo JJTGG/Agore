@@ -1,3 +1,4 @@
+
 "use client";
 
 import {
@@ -217,24 +218,68 @@ export default function MediaMessageComposer({
     let active = true;
 
     async function loadCurrentUser() {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      setCurrentUserId(null);
+      setCurrentUserName(null);
 
-      if (!active) {
-        return;
+      try {
+        const {
+          data: { user },
+          error: authError,
+        } = await supabase.auth.getUser();
+
+        if (!active) {
+          return;
+        }
+
+        if (authError || !user) {
+          setCurrentUserId(null);
+          setCurrentUserName(null);
+          return;
+        }
+
+        const {
+          data: profile,
+          error: profileError,
+        } = await supabase
+          .from("profiles")
+          .select("display_name")
+          .eq("id", user.id)
+          .maybeSingle();
+
+        if (!active) {
+          return;
+        }
+
+        if (profileError) {
+          console.error(
+            "Unable to load Agoré typing identity:",
+            profileError,
+          );
+        }
+
+        const displayName =
+          typeof profile?.display_name === "string"
+            ? profile.display_name.trim()
+            : "";
+
+        setCurrentUserName(
+          displayName || "Someone",
+        );
+
+        setCurrentUserId(user.id);
+      } catch (error) {
+        if (!active) {
+          return;
+        }
+
+        console.error(
+          "Unable to resolve Agoré typing identity:",
+          error,
+        );
+
+        setCurrentUserName("Someone");
+        setCurrentUserId(null);
       }
-
-      setCurrentUserId(user?.id ?? null);
-
-      const displayName =
-        typeof user?.user_metadata?.display_name === "string"
-          ? user.user_metadata.display_name.trim()
-          : "";
-
-      setCurrentUserName(
-        displayName || user?.email || null,
-      );
     }
 
     void loadCurrentUser();

@@ -24,7 +24,7 @@ import PostMedia, {
 } from "@/components/post-media";
 import PostInteractions from "@/app/post-interactions";
 import UserIdentity from "@/components/user-identity";
-import { MentionText } from "@/components/post-mentions";
+import PostContent from "@/components/post-content";
 import { createClient } from "@/lib/supabase/browser";
 
 type AccountType =
@@ -635,9 +635,10 @@ export default function PostPage() {
                   </header>
 
                   <div className="mt-6">
-                    <p className="whitespace-pre-wrap break-words text-[17px] leading-8 tracking-[-0.01em] sm:text-lg">
-                      <MentionText content={post.content} />
-                    </p>
+                    <PostContent
+                      content={post.content}
+                      className="text-[17px] leading-8 tracking-[-0.01em] sm:text-lg"
+                    />
                   </div>
 
                   {post.post_media.length > 0 ? (

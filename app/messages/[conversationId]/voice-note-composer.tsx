@@ -3,6 +3,9 @@
 import {
   Loader2,
   Mic,
+  Pause,
+  Play,
+  Send,
   Square,
   Trash2,
 } from "lucide-react";
@@ -135,10 +138,18 @@ export default function VoiceNoteComposer({
 }: VoiceNoteComposerProps) {
   const [isRecording, setIsRecording] =
     useState(false);
+  const [isPaused, setIsPaused] =
+    useState(false);
   const [isProcessing, setIsProcessing] =
     useState(false);
   const [elapsedMs, setElapsedMs] =
     useState(0);
+  const [reviewBlob, setReviewBlob] =
+    useState<Blob | null>(null);
+  const [reviewMime, setReviewMime] =
+    useState<SupportedMimeType | null>(null);
+  const [previewUrl, setPreviewUrl] =
+    useState<string | null>(null);
 
   const recorderRef =
     useRef<MediaRecorder | null>(null);
@@ -147,6 +158,8 @@ export default function VoiceNoteComposer({
   const chunksRef = useRef<Blob[]>([]);
   const startedAtRef =
     useRef<number | null>(null);
+  const accumulatedDurationRef =
+    useRef(0);
   const cancelledRef =
     useRef(false);
   const conversationIdRef =
@@ -158,7 +171,7 @@ export default function VoiceNoteComposer({
   }, [conversationId]);
 
   useEffect(() => {
-    if (!isRecording) {
+    if (!isRecording || isPaused) {
       return;
     }
 
@@ -166,18 +179,29 @@ export default function VoiceNoteComposer({
       const startedAt =
         startedAtRef.current;
 
-      if (!startedAt) {
+      if (startedAt === null) {
         return;
       }
 
       setElapsedMs(
-        Date.now() - startedAt,
+        accumulatedDurationRef.current +
+          (Date.now() - startedAt),
       );
     }, 250);
 
     return () =>
       window.clearInterval(interval);
-  }, [isRecording]);
+  }, [isRecording, isPaused]);
+
+  useEffect(() => {
+    if (!previewUrl) {
+      return;
+    }
+
+    return () => {
+      URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
   useEffect(() => {
     return () => {
@@ -238,7 +262,7 @@ export default function VoiceNoteComposer({
     blob: Blob,
     mimeType: SupportedMimeType,
     durationMs: number,
-  ) {
+  ): Promise<boolean> {
     setIsProcessing(true);
 
     let preparedMessageId: string | null =
@@ -275,7 +299,7 @@ export default function VoiceNoteComposer({
         reportError(
           "Your session has expired. Please sign in again.",
         );
-        return;
+        return false;
       }
 
       if (!prepareResponse.ok) {
@@ -283,7 +307,7 @@ export default function VoiceNoteComposer({
           prepareData.error ??
             "Unable to prepare the voice message.",
         );
-        return;
+        return false;
       }
 
       const messageId =
@@ -299,7 +323,7 @@ export default function VoiceNoteComposer({
         reportError(
           "The voice message could not be prepared correctly.",
         );
-        return;
+        return false;
       }
 
       preparedMessageId = messageId;
@@ -330,7 +354,7 @@ export default function VoiceNoteComposer({
         await cleanupPreparedMessage(
           messageId,
         );
-        return;
+        return false;
       }
 
       const finalizeResponse =
@@ -371,7 +395,7 @@ export default function VoiceNoteComposer({
         await cleanupPreparedMessage(
           messageId,
         );
-        return;
+        return false;
       }
 
       if (!finalizeResponse.ok) {
@@ -383,10 +407,11 @@ export default function VoiceNoteComposer({
         await cleanupPreparedMessage(
           messageId,
         );
-        return;
+        return false;
       }
 
       onSent?.();
+      return true;
     } catch (error) {
       console.error(
         "Agore voice message processing failed:",
@@ -402,6 +427,8 @@ export default function VoiceNoteComposer({
           preparedMessageId,
         );
       }
+
+      return false;
     } finally {
       setIsProcessing(false);
     }
@@ -438,7 +465,12 @@ export default function VoiceNoteComposer({
     }
 
     setElapsedMs(0);
+    setIsPaused(false);
     setIsProcessing(false);
+    setReviewBlob(null);
+    setReviewMime(null);
+    setPreviewUrl(null);
+    accumulatedDurationRef.current = 0;
     cancelledRef.current = false;
     chunksRef.current = [];
 
@@ -482,11 +514,18 @@ export default function VoiceNoteComposer({
       };
 
       recorder.onerror = () => {
+        cancelledRef.current = true;
+        chunksRef.current = [];
+        startedAtRef.current = null;
+        accumulatedDurationRef.current = 0;
+
         reportError(
           "The browser could not continue the voice recording.",
         );
 
         setIsRecording(false);
+        setIsPaused(false);
+        setElapsedMs(0);
         recorderRef.current = null;
         stopStream();
       };
@@ -496,15 +535,19 @@ export default function VoiceNoteComposer({
           startedAtRef.current;
 
         const durationMs =
-          startedAt === null
+          accumulatedDurationRef.current +
+          (startedAt === null
             ? 0
             : Math.max(
                 0,
                 Date.now() - startedAt,
-              );
+              ));
 
         startedAtRef.current = null;
+        accumulatedDurationRef.current =
+          durationMs;
         setIsRecording(false);
+        setIsPaused(false);
         setElapsedMs(durationMs);
 
         const chunks =
@@ -514,10 +557,16 @@ export default function VoiceNoteComposer({
         recorderRef.current = null;
         stopStream();
 
-        if (
-          cancelledRef.current ||
-          chunks.length === 0
-        ) {
+        if (cancelledRef.current) {
+          setElapsedMs(0);
+          accumulatedDurationRef.current = 0;
+          return;
+        }
+
+        if (chunks.length === 0) {
+          reportError(
+            "The voice recording was empty.",
+          );
           return;
         }
 
@@ -554,10 +603,12 @@ export default function VoiceNoteComposer({
           return;
         }
 
-        void uploadVoiceMessage(
-          blob,
+        setReviewBlob(blob);
+        setReviewMime(
           recorderType.uploadMimeType,
-          durationMs,
+        );
+        setPreviewUrl(
+          URL.createObjectURL(blob),
         );
       };
 
@@ -598,48 +649,113 @@ export default function VoiceNoteComposer({
     }
   }
 
-  function stopRecording() {
-    if (!isRecording) {
+  function pauseRecording() {
+    const recorder = recorderRef.current;
+
+    if (
+      !recorder ||
+      recorder.state !== "recording"
+    ) {
       return;
     }
 
-    const recorder =
-      recorderRef.current;
+    const startedAt = startedAtRef.current;
 
-    if (!recorder) {
+    if (startedAt !== null) {
+      accumulatedDurationRef.current +=
+        Math.max(0, Date.now() - startedAt);
+      startedAtRef.current = null;
+    }
+
+    recorder.pause();
+    setElapsedMs(
+      accumulatedDurationRef.current,
+    );
+    setIsPaused(true);
+  }
+
+  function resumeRecording() {
+    const recorder = recorderRef.current;
+
+    if (
+      !recorder ||
+      recorder.state !== "paused"
+    ) {
+      return;
+    }
+
+    startedAtRef.current = Date.now();
+    recorder.resume();
+    setIsPaused(false);
+  }
+
+  function stopRecording() {
+    const recorder = recorderRef.current;
+
+    if (
+      !recorder ||
+      recorder.state === "inactive"
+    ) {
       setIsRecording(false);
+      setIsPaused(false);
       stopStream();
       return;
     }
 
-    if (
-      recorder.state === "recording"
-    ) {
-      recorder.stop();
-    }
+    recorder.stop();
   }
 
   function cancelRecording() {
     cancelledRef.current = true;
 
-    const recorder =
-      recorderRef.current;
+    const recorder = recorderRef.current;
 
     if (
       recorder &&
-      recorder.state === "recording"
+      recorder.state !== "inactive"
     ) {
       recorder.stop();
     } else {
       recorderRef.current = null;
       stopStream();
       setIsRecording(false);
+      setIsPaused(false);
       setElapsedMs(0);
     }
 
     chunksRef.current = [];
     startedAtRef.current = null;
+    accumulatedDurationRef.current = 0;
     setElapsedMs(0);
+  }
+
+  function discardReview() {
+    setReviewBlob(null);
+    setReviewMime(null);
+    setPreviewUrl(null);
+    setElapsedMs(0);
+    accumulatedDurationRef.current = 0;
+  }
+
+  async function sendReview() {
+    if (
+      !reviewBlob ||
+      !reviewMime ||
+      disabled ||
+      isProcessing
+    ) {
+      return;
+    }
+
+    const sent = await uploadVoiceMessage(
+      reviewBlob,
+      reviewMime,
+      elapsedMs,
+    );
+
+    if (sent) {
+      discardReview();
+    }
   }
 
   if (isRecording) {
@@ -663,15 +779,37 @@ export default function VoiceNoteComposer({
         </span>
 
         <span className="hidden text-xs font-medium text-[var(--muted)] sm:inline">
-          Recording
+          {isPaused ? "Paused" : "Recording"}
         </span>
+
+        <button
+          type="button"
+          onClick={
+            isPaused
+              ? resumeRecording
+              : pauseRecording
+          }
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--foreground)] transition hover:bg-[var(--surface)]"
+          aria-label={
+            isPaused
+              ? "Resume voice recording"
+              : "Pause voice recording"
+          }
+          title={isPaused ? "Resume" : "Pause"}
+        >
+          {isPaused ? (
+            <Play size={14} fill="currentColor" />
+          ) : (
+            <Pause size={14} />
+          )}
+        </button>
 
         <button
           type="button"
           onClick={stopRecording}
           className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-[var(--danger)] text-white transition hover:opacity-90"
-          aria-label="Stop and send voice recording"
-          title="Stop and send"
+          aria-label="Stop voice recording"
+          title="Stop recording"
         >
           <Square
             size={13}
@@ -693,6 +831,49 @@ export default function VoiceNoteComposer({
           className="animate-spin text-[var(--accent)]"
         />
         Sending voice…
+      </div>
+    );
+  }
+
+  if (reviewBlob && previewUrl) {
+    return (
+      <div className="flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-raised)] p-3 shadow-sm">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-xs font-semibold text-[var(--foreground)]">
+            Voice recording ready
+          </span>
+          <span className="text-xs tabular-nums text-[var(--muted)]">
+            {formatDuration(elapsedMs)}
+          </span>
+        </div>
+
+        <audio
+          controls
+          preload="metadata"
+          src={previewUrl}
+          className="w-full"
+        />
+
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={discardReview}
+            disabled={isProcessing}
+            className="inline-flex h-9 items-center gap-2 rounded-full border border-[var(--border)] px-3 text-xs font-semibold text-[var(--muted-strong)] transition hover:bg-[var(--surface)] disabled:opacity-50"
+          >
+            <Trash2 size={14} />
+            Discard
+          </button>
+          <button
+            type="button"
+            onClick={() => void sendReview()}
+            disabled={disabled || isProcessing}
+            className="inline-flex h-9 items-center gap-2 rounded-full bg-[var(--accent)] px-4 text-xs font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <Send size={14} />
+            Send
+          </button>
+        </div>
       </div>
     );
   }

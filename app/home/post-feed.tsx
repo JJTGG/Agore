@@ -32,10 +32,10 @@ import UserIdentity from "@/components/user-identity";
 import PostMedia, {
   type PostMediaItem,
 } from "@/components/post-media";
+import PostContent from "@/components/post-content";
 import { createClient } from "@/lib/supabase/browser";
 import PostInteractions, { type PostInteractionSummary } from "@/app/post-interactions";
 import {
-  MentionText,
   MentionTextarea,
 } from "@/components/post-mentions";
 
@@ -1341,9 +1341,10 @@ export default function PostFeed({
                       </header>
 
                       <div className="mt-5">
-                        <p className="whitespace-pre-wrap break-words text-[15px] leading-7 text-[var(--foreground)] sm:text-base sm:leading-7">
-                          <MentionText content={post.content} />
-                        </p>
+                        <PostContent
+                          content={post.content}
+                          className="text-[15px] leading-7 text-[var(--foreground)] sm:text-base sm:leading-7"
+                        />
 
                         <Link
                           href={postPath}

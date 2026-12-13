@@ -107,9 +107,10 @@ The main directories and files include:
 | `app/` | Pages, layouts, API routes, and application flows |
 | `components/` | Shared interface and application components |
 | `lib/` | Shared libraries, data access, security, and business logic |
-| `supabase/migrations/` | Canonical location for new database migrations |
+| `supabase/migrations/` | Canonical location for database migrations |
 | `docs/architecture.md` | Architecture and engineering reference |
 | `docs/database-and-migrations.md` | Database-change and migration procedures |
+| `docs/database-reconciliation-2026-12-13.md` | Production migration inventory and reconciliation evidence |
 | `docs/privacy-policy.md` | Internal privacy-policy draft |
 | `SECURITY.md` | Security vulnerability reporting policy |
 | `.github/workflows/` | GitHub Actions workflows |
@@ -150,7 +151,30 @@ The canonical directory for new SQL migrations is:
 
 `supabase/migrations/`
 
-One historical support-workflow migration remains in `app/supabase/migrations/`. The repository and the actual Supabase database migration history must be reconciled before that file is moved, duplicated, or applied.
+The former support-workflow migration directory discrepancy has been resolved. The canonical migration is:
+
+`supabase/migrations/20261009235019_agore_support_staff_workflow_v0.sql`
+
+Its former misplaced copy was removed after the historical files were verified as identical. The canonical version is present in production migration history.
+
+The December 13, 2026 migration inventory identified:
+
+- 39 SQL files in the canonical repository directory.
+- 47 entries in the production migration ledger.
+- 9 historical production migration versions without matching SQL sources in the canonical directory.
+- 1 canonical migration file absent from the production migration ledger.
+
+The missing historical SQL sources must be recovered from trusted records where possible. Do not fabricate original migration files from partial database evidence.
+
+The canonical audio-call migration `20261012125500_agore_one_to_one_audio_calls_v0.sql` is absent from the production ledger, but its corresponding production database objects have been verified. Its SQL must not be replayed. The planned correction is a controlled, history-only migration repair after a read-only schema preflight.
+
+The dedicated reconciliation report records the findings:
+
+[Database Migration Reconciliation Report](./docs/database-reconciliation-2026-12-13.md)
+
+The database guide defines the required workflow and production safeguards:
+
+[Database and Migration Guide](./docs/database-and-migrations.md)
 
 A migration file in Git is not proof that its SQL has been applied to the live database. Likewise, a successful SQL execution does not, by itself, prove that the intended schema and permissions are correct.
 
@@ -164,8 +188,6 @@ Before database changes are treated as ready for production:
 6. Verify the resulting schema and application behaviour.
 
 Do not reset a production database or alter migration history merely to clear an unexplained discrepancy.
-
-Follow [the Database and Migration Guide](./docs/database-and-migrations.md) before changing the schema or applying migrations.
 
 ## Development and verification
 
@@ -241,6 +263,7 @@ The following documents provide further technical context:
 
 - [Architecture Guide](./docs/architecture.md)
 - [Database and Migration Guide](./docs/database-and-migrations.md)
+- [Database Migration Reconciliation Report](./docs/database-reconciliation-2026-12-13.md)
 - [Security Policy](./SECURITY.md)
 
 The documentation should be updated alongside material changes to application behaviour, infrastructure, security controls, and operational procedures.

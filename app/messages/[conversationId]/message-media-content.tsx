@@ -214,6 +214,13 @@ function isVideoMedia(item: MessageMedia) {
   );
 }
 
+function isStickerMedia(item: MessageMedia) {
+  return item.file_name
+    .trim()
+    .toLowerCase()
+    .startsWith("agore-stickers-");
+}
+
 /**
  * Reserve a predictable frame before media URLs are ready.
  * Prefer stored dimensions, with sensible fallbacks for older
@@ -224,6 +231,7 @@ function getVisualMediaStyle(
 ): CSSProperties {
   const width = item.width;
   const height = item.height;
+  const isSticker = isStickerMedia(item);
 
   const hasValidDimensions =
     typeof width === "number" &&
@@ -239,7 +247,9 @@ function getVisualMediaStyle(
       : isVideoMedia(item)
         ? "16 / 9"
         : "4 / 3",
-    maxHeight: "26rem",
+    width: isSticker ? "min(100%, 12rem)" : "100%",
+    maxWidth: isSticker ? "12rem" : "100%",
+    maxHeight: isSticker ? "12rem" : "26rem",
   };
 }
 
@@ -613,6 +623,7 @@ export default function MessageMediaContent({
           const isImage =
             item.media_type === "image";
 
+          const isSticker = isStickerMedia(item);
           const isVideo = isVideoMedia(item);
 
           // Keep an image or video frame mounted at its expected
@@ -628,8 +639,12 @@ export default function MessageMediaContent({
                     : `${item.file_name} unavailable`
                 }
                 style={getVisualMediaStyle(item)}
-                className={`relative block w-full max-w-full overflow-hidden rounded-2xl border border-black/5 ${
-                  isVideo ? "bg-black" : "bg-black/5"
+                className={`relative block max-w-full overflow-hidden ${
+                  isSticker
+                    ? "rounded-xl bg-transparent"
+                    : `w-full rounded-2xl border border-black/5 ${
+                        isVideo ? "bg-black" : "bg-black/5"
+                      }`
                 }`}
               >
                 <div
@@ -724,10 +739,14 @@ export default function MessageMediaContent({
                 onClick={() =>
                   setActiveViewerId(item.id)
                 }
-                aria-label={`View ${item.file_name}`}
+                aria-label={isSticker ? "View sticker" : `View ${item.file_name}`}
                 aria-haspopup="dialog"
                 style={getVisualMediaStyle(item)}
-                className="group/media relative block w-full max-w-full overflow-hidden rounded-2xl border border-black/5 bg-black/5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                className={`group/media relative block max-w-full overflow-hidden text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)] ${
+                  isSticker
+                    ? "rounded-xl bg-transparent"
+                    : "w-full rounded-2xl border border-black/5 bg-black/5"
+                }`}
               >
                 <img
                   src={signedUrl}
