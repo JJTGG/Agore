@@ -195,6 +195,7 @@ export function useAudioCallWebRTC(
   >(new Map());
 
   const qualityIntervalRef = useRef<number | null>(null);
+  const audioInputSelectionRef = useRef(0);
   const isMutedRef = useRef(false);
   const [qualityStatus, setQualityStatus] = useState<AudioCallQuality>("checking");
   const [audioInputDevices, setAudioInputDevices] = useState<AudioDeviceOption[]>([]);
@@ -303,7 +304,30 @@ export function useAudioCallWebRTC(
         replacement.getTracks().forEach((item) => item.stop());
         return false;
       }
+      const selectionId = ++audioInputSelectionRef.current;
       await sender.replaceTrack(track);
+
+      // The call or microphone selection may have changed while replaceTrack
+      // was pending. Never publish a track into a connection that has ended.
+      if (
+        peerConnectionRef.current !== connection ||
+        activeCallIdRef.current === null ||
+        localStreamRef.current !== currentStream ||
+        audioInputSelectionRef.current !== selectionId
+      ) {
+        if (sender.track === track) {
+          try {
+            await sender.replaceTrack(
+              currentStream.getAudioTracks()[0] ?? null,
+            );
+          } catch {
+            // The peer may already be closed; stopping the new track is enough.
+          }
+        }
+        replacement.getTracks().forEach((item) => item.stop());
+        return false;
+      }
+
       track.enabled = !isMutedRef.current;
       const nextStream = new MediaStream([track]);
       localStreamRef.current = nextStream;
@@ -407,6 +431,7 @@ export function useAudioCallWebRTC(
   }, []);
 
   const cleanup = useCallback(() => {
+    audioInputSelectionRef.current += 1;
     closePeerConnection();
 
     const local = localStreamRef.current;
