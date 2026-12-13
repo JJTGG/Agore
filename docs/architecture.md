@@ -2,9 +2,9 @@
 # Agoré — Architecture
 
 **Document ID:** AG-ARCH-003  
-**Version:** 0.3  
+**Version:** 0.4  
 **Status:** Working technical reference  
-**Last reviewed:** 14 October 2026
+**Last reviewed:** 13 December 2026
 
 ## 1. Purpose
 
@@ -357,37 +357,80 @@ These requirements describe the intended security posture; they do not assert th
 
 Database schema and policy changes must be reviewable, repeatable, and safe to deploy.
 
-The canonical location for **new** migration files is:
+The canonical location for new migration files is:
 
 `supabase/migrations/`
 
-An existing support-workflow migration remains in:
+The former support-workflow migration discrepancy has been resolved.
+
+Its canonical file is:
+
+`supabase/migrations/20261009235019_agore_support_staff_workflow_v0.sql`
+
+The former misplaced file was:
 
 `app/supabase/migrations/20261010150000_agore_support_staff_workflow_v0.sql`
 
-This historical discrepancy has been documented but must not be considered reconciled until the selected database's actual schema and migration history have been checked.
+The historical Git blobs were identical, and the canonical version is present in production migration history. The former directory was removed in commit `cf34462b46ab79e6b92ce748712ea940a791dea5`.
 
-Do not move, duplicate, apply, or delete this migration solely to make the repository directory structure appear consistent.
+Do not recreate or replay that migration.
 
-Before resolving the discrepancy:
+### 10.1 Production migration inventory
 
-- Identify the exact Supabase project being examined.
-- Inspect its migration history and actual schema.
-- Determine whether the migration's SQL has already been applied.
-- Review dependencies and compare the repository with the database.
-- Document the resolution before changing migration history or file placement.
+The December 13, 2026 inventory identified:
 
-The repository now contains `docs/database-and-migrations.md`, which defines the intended workflow, development validation, production safeguards, and historical migration-reconciliation process.
+- 39 SQL files in the canonical migration directory.
+- 47 production migration ledger entries.
+- 9 ledger entries without matching canonical SQL sources.
+- 1 canonical migration file absent from the production ledger.
 
-Until reconciliation is verified:
+The nine missing historical sources and their identifiers are documented in:
 
-- Do not assume that every migration is automatically applied.
-- Do not blindly execute SQL files from both directories.
-- Test schema, policy, and data changes against a separate development project.
-- Verify the resulting database state before deploying application code that depends on it.
-- Document manual production changes so they can be reconciled with migration history.
+`docs/database-reconciliation-2026-12-13.md`
+
+Selected effects of some missing migrations are present in production, but those effects do not establish complete recovery of the original SQL.
+
+Do not reconstruct historical migration source files from partial schema evidence and present them as original files.
+
+### 10.2 Audio-call migration history
+
+The repository contains:
+
+`supabase/migrations/20261012125500_agore_one_to_one_audio_calls_v0.sql`
+
+The production database already contains the corresponding `public.conversation_calls` table, expected constraints and indexes, RLS configuration, and both audio-call Realtime policies.
+
+The migration version `20261012125500` is absent from the production migration ledger.
+
+The correct resolution is a history-only repair after schema verification.
+
+Do not replay the migration SQL.
+
+A guarded GitHub Actions workflow has been prepared at:
+
+`.github/workflows/repair-audio-call-migration-history.yml`
+
+It uses a read-only preflight, the fixed production project reference, protected environment secrets, explicit manual confirmation, and post-repair verification.
+
+The workflow must not be dispatched until its CI checks have passed and the GitHub `production` environment has been configured with the required secrets and reviewer protection.
+
+### 10.3 Migration discipline
 
 The presence of a migration file is not proof that its changes exist in the live database.
+
+The presence of a database object is not proof that the original migration source has been recovered.
+
+The migration ledger is not a substitute for schema and permission verification.
+
+Before resolving a discrepancy:
+
+- Identify the exact Supabase project.
+- Inspect its migration history and actual schema.
+- Determine whether the migration SQL has already been applied.
+- Review dependencies and compare the repository with the database.
+- Document the evidence and resolution before changing migration history or file placement.
+
+See `docs/database-and-migrations.md` for the complete database-change workflow and production safeguards.
 
 ## 11. Environment configuration
 
@@ -478,7 +521,7 @@ Record whether each check is automated, manually verified, or still outstanding.
 
 The following items require continuing attention:
 
-1. **Migration reconciliation:** Establish one authoritative migration workflow and reconcile the existing directories with the selected database's actual state.
+1. **Migration reconciliation:** Recover the nine missing historical migration sources and complete the controlled audio-call history repair.
 2. **Privileged-client usage:** Audit every service-role operation for explicit access checks.
 3. **Feature completeness:** Validate end-to-end behaviour instead of treating route existence as proof of readiness.
 4. **Media access:** Confirm upload, metadata, storage policy, signing, and rendering paths work together.
@@ -509,6 +552,7 @@ New capabilities should extend the existing architecture where practical. Introd
 - `LICENSE` — proprietary software notice.
 - `SECURITY.md` — vulnerability reporting and responsible testing.
 - `docs/database-and-migrations.md` — database migration workflow and historical reconciliation requirements.
+- `docs/database-reconciliation-2026-12-13.md` — production migration inventory and reconciliation evidence.
 
 Other product, policy, quality, and operational documentation should be maintained as those documents are created and reviewed.
 

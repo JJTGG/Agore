@@ -347,6 +347,10 @@ function isSameMessageGroup(
 }
 
 function wasEdited(message: Message) {
+  if (!message.content?.trim()) {
+    return false;
+  }
+
   const created = new Date(message.created_at).getTime();
   const updated = new Date(message.updated_at).getTime();
 

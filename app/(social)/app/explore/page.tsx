@@ -21,6 +21,7 @@ import UserIdentity from "@/components/user-identity";
 import PostMedia, {
   type PostMediaItem,
 } from "@/components/post-media";
+import PostContent from "@/components/post-content";
 
 type Person = {
   id: string;
@@ -84,15 +85,6 @@ function formatPostDate(value: string) {
   }).format(date);
 }
 
-function truncateText(value: string, maxLength: number) {
-  const trimmed = value.trim();
-
-  if (trimmed.length <= maxLength) {
-    return trimmed;
-  }
-
-  return `${trimmed.slice(0, maxLength).trimEnd()}…`;
-}
 
 function ExploreTabs({
   activeTab,
@@ -363,9 +355,9 @@ function PostCard({
           </div>
 
           {post.content.trim() ? (
-            <p className="mt-3 whitespace-pre-wrap break-words text-sm leading-6 text-[var(--foreground)]">
-              {truncateText(post.content, 1800)}
-            </p>
+            <div className="mt-3">
+              <PostContent content={post.content} className="text-sm leading-6 text-[var(--foreground)]" />
+            </div>
           ) : null}
 
           {post.post_media.length > 0 ? (
