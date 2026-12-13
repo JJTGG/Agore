@@ -167,8 +167,8 @@ The workflow:
 - Creates an isolated temporary Supabase CLI workspace.
 - Copies only the target migration file into that workspace.
 - Links explicitly to the intended production project.
-- Runs a read-only schema preflight.
-- Refuses to proceed when the expected schema state is not verified.
+- Runs a read-only schema preflight that checks column types, nullability and defaults; check-constraint expressions; index definitions and predicates; foreign-key targets and delete behavior; policy roles and expressions; and the private helper function's security attributes.
+- Refuses to proceed when any expected definition is missing or differs.
 - Marks the migration version as applied only when the preflight passes and the version is not already recorded.
 - Performs a read-only post-repair verification.
 - Lists the remote migration history afterwards.
@@ -200,7 +200,7 @@ Those items remain separate verification tasks.
 - [x] Verify the current audio-call database objects.
 - [x] Resolve the former support-workflow directory discrepancy.
 - [x] Prepare a guarded history-only repair workflow.
-- [ ] Commit the reconciliation documentation and workflow.
+- [x] Commit the reconciliation documentation and workflow.
 - [ ] Confirm that CI passes for the committed changes.
 - [ ] Configure GitHub production environment secrets and reviewer protection.
 - [ ] Dispatch the guarded audio-call history-repair workflow.
