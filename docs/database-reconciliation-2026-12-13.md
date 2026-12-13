@@ -201,7 +201,7 @@ Those items remain separate verification tasks.
 - [x] Resolve the former support-workflow directory discrepancy.
 - [x] Prepare a guarded history-only repair workflow.
 - [x] Commit the reconciliation documentation and workflow.
-- [ ] Confirm that CI passes for the committed changes.
+- [x] Confirm that CI passes for the committed changes.
 - [ ] Configure GitHub production environment secrets and reviewer protection.
 - [ ] Dispatch the guarded audio-call history-repair workflow.
 - [ ] Verify that version `20261012125500` is recorded in production.
