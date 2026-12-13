@@ -95,37 +95,158 @@ jobs:
           preflight_output="${RUNNER_TEMP}/agore-audio-call-preflight.csv"
 
           cat > "$preflight_sql" <<SQL
+          WITH target AS (
+            SELECT to_regclass('public.conversation_calls') AS table_oid
+          ),
+          checks AS (
+            SELECT
+              EXISTS (
+                SELECT 1
+                FROM supabase_migrations.schema_migrations
+                WHERE version = '${MIGRATION_VERSION}'
+              ) AS ledger_recorded,
+              (
+                SELECT c.relkind = 'r' AND c.relrowsecurity
+                FROM pg_class AS c
+                WHERE c.oid = (SELECT table_oid FROM target)
+              ) AS table_and_rls_ok,
+              (
+                SELECT count(*) = 12
+                FROM information_schema.columns
+                WHERE table_schema = 'public'
+                  AND table_name = 'conversation_calls'
+                  AND column_name IN (
+                    'id',
+                    'conversation_id',
+                    'caller_id',
+                    'callee_id',
+                    'status',
+                    'created_at',
+                    'answered_at',
+                    'ended_at',
+                    'duration_seconds',
+                    'ended_by',
+                    'failure_reason',
+                    'updated_at'
+                  )
+              ) AS columns_ok,
+              (
+                SELECT count(*) = 8 AND bool_and(convalidated)
+                FROM pg_constraint
+                WHERE conrelid = (SELECT table_oid FROM target)
+                  AND contype = 'c'
+                  AND conname IN (
+                    'conversation_calls_answered_status',
+                    'conversation_calls_distinct_participants',
+                    'conversation_calls_duration_seconds_check',
+                    'conversation_calls_failure_reason_check',
+                    'conversation_calls_status_check',
+                    'conversation_calls_terminal_timestamp',
+                    'conversation_calls_valid_ender',
+                    'conversation_calls_valid_timing'
+                  )
+              ) AS checks_ok,
+              (
+                SELECT count(*) = 4
+                FROM pg_indexes
+                WHERE schemaname = 'public'
+                  AND tablename = 'conversation_calls'
+                  AND indexname IN (
+                    'conversation_calls_conversation_history_idx',
+                    'conversation_calls_participant_history_idx',
+                    'conversation_calls_recipient_history_idx',
+                    'conversation_calls_one_active_per_conversation_idx'
+                  )
+              ) AS indexes_ok,
+              (
+                SELECT count(*) = 4
+                FROM pg_constraint
+                WHERE conrelid = (SELECT table_oid FROM target)
+                  AND contype = 'f'
+                  AND conname IN (
+                    'conversation_calls_callee_id_fkey',
+                    'conversation_calls_caller_id_fkey',
+                    'conversation_calls_conversation_id_fkey',
+                    'conversation_calls_ended_by_fkey'
+                  )
+              ) AS foreign_keys_ok,
+              (
+                SELECT count(*) = 1
+                FROM pg_constraint
+                WHERE conrelid = (SELECT table_oid FROM target)
+                  AND contype = 'p'
+                  AND conname = 'conversation_calls_pkey'
+              ) AS primary_key_ok,
+              (
+                NOT has_table_privilege('anon', 'public.conversation_calls', 'SELECT')
+                AND NOT has_table_privilege('anon', 'public.conversation_calls', 'INSERT')
+                AND NOT has_table_privilege('anon', 'public.conversation_calls', 'UPDATE')
+                AND NOT has_table_privilege('anon', 'public.conversation_calls', 'DELETE')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'SELECT')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'INSERT')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'UPDATE')
+                AND NOT has_table_privilege('authenticated', 'public.conversation_calls', 'DELETE')
+              ) AS public_grants_ok,
+              (
+                has_table_privilege('service_role', 'public.conversation_calls', 'SELECT')
+                AND has_table_privilege('service_role', 'public.conversation_calls', 'INSERT')
+                AND has_table_privilege('service_role', 'public.conversation_calls', 'UPDATE')
+                AND has_table_privilege('service_role', 'public.conversation_calls', 'DELETE')
+              ) AS service_role_grants_ok,
+              (
+                SELECT count(*) = 2
+                FROM pg_policies
+                WHERE schemaname = 'realtime'
+                  AND tablename = 'messages'
+                  AND (
+                    (
+                      policyname = 'agore_audio_calls_receive_direct_member'
+                      AND cmd = 'SELECT'
+                      AND qual LIKE '%extension = ''broadcast''%'
+                      AND qual LIKE '%private.agore_direct_conversation_blocked%'
+                      AND qual LIKE '%cm.left_at IS NULL%'
+                      AND qual LIKE '%c.type = ''direct''%'
+                      AND qual LIKE '%realtime.topic()%'
+                    )
+                    OR (
+                      policyname = 'agore_audio_calls_send_direct_member'
+                      AND cmd = 'INSERT'
+                      AND with_check LIKE '%extension = ''broadcast''%'
+                      AND with_check LIKE '%private.agore_direct_conversation_blocked%'
+                      AND with_check LIKE '%cm.left_at IS NULL%'
+                      AND with_check LIKE '%c.type = ''direct''%'
+                      AND with_check LIKE '%realtime.topic()%'
+                    )
+                  )
+              ) AS realtime_policies_ok,
+              (
+                SELECT EXISTS (
+                  SELECT 1
+                  FROM pg_proc AS p
+                  JOIN pg_namespace AS n ON n.oid = p.pronamespace
+                  WHERE n.nspname = 'private'
+                    AND p.proname = 'agore_direct_conversation_blocked'
+                    AND p.prosecdef
+                    AND p.proconfig @> ARRAY['search_path=pg_catalog, public, private']
+                )
+              ) AS blocked_function_ok
+          )
           SELECT CASE
-            WHEN EXISTS (
-              SELECT 1
-              FROM supabase_migrations.schema_migrations
-              WHERE version = '${MIGRATION_VERSION}'
-            ) THEN 'ALREADY_RECORDED'
-            WHEN to_regclass('public.conversation_calls') IS NULL THEN 'SCHEMA_NOT_VERIFIED'
-            WHEN (
-              SELECT count(*) = 4
-              FROM pg_indexes
-              WHERE schemaname = 'public'
-                AND tablename = 'conversation_calls'
-                AND indexname IN (
-                  'conversation_calls_conversation_history_idx',
-                  'conversation_calls_participant_history_idx',
-                  'conversation_calls_recipient_history_idx',
-                  'conversation_calls_one_active_per_conversation_idx'
-                )
-            ) IS NOT TRUE THEN 'SCHEMA_NOT_VERIFIED'
-            WHEN (
-              SELECT count(*) = 2
-              FROM pg_policies
-              WHERE schemaname = 'realtime'
-                AND tablename = 'messages'
-                AND policyname IN (
-                  'agore_audio_calls_receive_direct_member',
-                  'agore_audio_calls_send_direct_member'
-                )
-            ) IS NOT TRUE THEN 'SCHEMA_NOT_VERIFIED'
-            ELSE 'READY_TO_REPAIR'
-          END AS preflight_status;
+            WHEN ledger_recorded THEN 'ALREADY_RECORDED'
+            WHEN COALESCE(table_and_rls_ok, false)
+              AND COALESCE(columns_ok, false)
+              AND COALESCE(checks_ok, false)
+              AND COALESCE(indexes_ok, false)
+              AND COALESCE(foreign_keys_ok, false)
+              AND COALESCE(primary_key_ok, false)
+              AND COALESCE(public_grants_ok, false)
+              AND COALESCE(service_role_grants_ok, false)
+              AND COALESCE(realtime_policies_ok, false)
+              AND COALESCE(blocked_function_ok, false)
+            THEN 'READY_TO_REPAIR'
+            ELSE 'SCHEMA_NOT_VERIFIED'
+          END AS preflight_status
+          FROM checks;
           SQL
 
           supabase db query \
@@ -194,5 +315,3 @@ jobs:
           supabase migration list \
             --remote \
             --workdir "$SUPABASE_WORKDIR"
-
-          echo "The audio-call migration history entry is verified. No migration SQL was replayed."
