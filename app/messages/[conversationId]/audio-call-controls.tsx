@@ -895,9 +895,17 @@ function AudioCallController({
   const iceRestartAttemptRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!activeCall || activeCall.status !== "accepted") {
+      iceRestartAttemptRef.current = null;
+      return;
+    }
+
+    if (transport.connectionStatus === "connected") {
+      iceRestartAttemptRef.current = null;
+      return;
+    }
+
     if (
-      !activeCall ||
-      activeCall.status !== "accepted" ||
       activeCall.caller_id !== currentUserId ||
       transport.connectionStatus !== "reconnecting" ||
       iceRestartAttemptRef.current === activeCall.id
@@ -905,11 +913,15 @@ function AudioCallController({
       return;
     }
 
-    iceRestartAttemptRef.current = activeCall.id;
     const timeout = window.setTimeout(() => {
+      // Mark the attempt only when the timer actually fires. If the effect is
+      // cleaned up during the delay, a later reconnect can still retry.
+      iceRestartAttemptRef.current = activeCall.id;
       void transport.restartIce(signaling.sendOffer).then((restarted) => {
         if (!restarted) {
-          iceRestartAttemptRef.current = null;
+          if (iceRestartAttemptRef.current === activeCall.id) {
+            iceRestartAttemptRef.current = null;
+          }
           setNotice("Audio recovery could not be started. Check your connection and try again.");
         }
       });
