@@ -1,0 +1,198 @@
+name: Repair audio-call migration history
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Enter the exact confirmation phrase to authorize the history-only repair.
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agore-production-audio-call-migration-history
+  cancel-in-progress: false
+
+jobs:
+  repair:
+    name: Verify and repair the audio-call migration ledger entry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+
+    env:
+      PROJECT_REF: ixoqeiyjhnfyhmhpptnw
+      MIGRATION_VERSION: '20261012125500'
+      MIGRATION_FILE: 20261012125500_agore_one_to_one_audio_calls_v0.sql
+      CONFIRMATION: ${{ inputs.confirmation }}
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+
+    steps:
+      - name: Check out the selected branch
+        uses: actions/checkout@v7
+
+      - name: Set up Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: 3.6.0
+
+      - name: Validate confirmation and required credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "$CONFIRMATION" != "APPLY AUDIO CALL LEDGER REPAIR" ]]; then
+            echo "The required confirmation phrase was not supplied."
+            exit 1
+          fi
+
+          : "${SUPABASE_ACCESS_TOKEN:?Missing production environment secret SUPABASE_ACCESS_TOKEN}"
+          : "${SUPABASE_DB_PASSWORD:?Missing production environment secret SUPABASE_DB_PASSWORD}"
+
+          echo "Confirmation and required credentials are present."
+
+      - name: Prepare an isolated Supabase work directory
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          workdir="${RUNNER_TEMP}/agore-audio-call-ledger-repair"
+          rm -rf "$workdir"
+          mkdir -p "$workdir"
+
+          supabase init --workdir "$workdir"
+          mkdir -p "$workdir/supabase/migrations"
+
+          source_file="supabase/migrations/${MIGRATION_FILE}"
+          if [[ ! -f "$source_file" ]]; then
+            echo "Expected migration source is missing: $source_file"
+            exit 1
+          fi
+
+          cp "$source_file" "$workdir/supabase/migrations/${MIGRATION_FILE}"
+          echo "SUPABASE_WORKDIR=$workdir" >> "$GITHUB_ENV"
+
+          echo "Prepared isolated work directory with only the target migration."
+
+      - name: Link the explicitly identified production project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          supabase link \
+            --project-ref "$PROJECT_REF" \
+            --workdir "$SUPABASE_WORKDIR"
+
+      - name: Verify the production schema before changing migration history
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          preflight_sql="${RUNNER_TEMP}/agore-audio-call-preflight.sql"
+          preflight_output="${RUNNER_TEMP}/agore-audio-call-preflight.csv"
+
+          cat > "$preflight_sql" <<SQL
+          SELECT CASE
+            WHEN EXISTS (
+              SELECT 1
+              FROM supabase_migrations.schema_migrations
+              WHERE version = '${MIGRATION_VERSION}'
+            ) THEN 'ALREADY_RECORDED'
+            WHEN to_regclass('public.conversation_calls') IS NULL THEN 'SCHEMA_NOT_VERIFIED'
+            WHEN (
+              SELECT count(*) = 4
+              FROM pg_indexes
+              WHERE schemaname = 'public'
+                AND tablename = 'conversation_calls'
+                AND indexname IN (
+                  'conversation_calls_conversation_history_idx',
+                  'conversation_calls_participant_history_idx',
+                  'conversation_calls_recipient_history_idx',
+                  'conversation_calls_one_active_per_conversation_idx'
+                )
+            ) IS NOT TRUE THEN 'SCHEMA_NOT_VERIFIED'
+            WHEN (
+              SELECT count(*) = 2
+              FROM pg_policies
+              WHERE schemaname = 'realtime'
+                AND tablename = 'messages'
+                AND policyname IN (
+                  'agore_audio_calls_receive_direct_member',
+                  'agore_audio_calls_send_direct_member'
+                )
+            ) IS NOT TRUE THEN 'SCHEMA_NOT_VERIFIED'
+            ELSE 'READY_TO_REPAIR'
+          END AS preflight_status;
+          SQL
+
+          supabase db query \
+            --remote \
+            --read-only \
+            --output csv \
+            --file "$preflight_sql" \
+            --workdir "$SUPABASE_WORKDIR" \
+            | tee "$preflight_output"
+
+          if grep -Fq 'ALREADY_RECORDED' "$preflight_output"; then
+            echo "The migration version is already in the production ledger. No repair is needed."
+            echo "REPAIR_REQUIRED=false" >> "$GITHUB_ENV"
+          elif grep -Fq 'READY_TO_REPAIR' "$preflight_output"; then
+            echo "Production schema checks passed; history-only repair is permitted."
+            echo "REPAIR_REQUIRED=true" >> "$GITHUB_ENV"
+          else
+            echo "Production schema did not pass the required preflight. Refusing to change migration history."
+            exit 1
+          fi
+
+      - name: Mark the verified migration version as applied
+        if: env.REPAIR_REQUIRED == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          supabase migration repair "$MIGRATION_VERSION" \
+            --status applied \
+            --remote \
+            --yes \
+            --workdir "$SUPABASE_WORKDIR"
+
+      - name: Verify the migration ledger after the repair
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          verification_sql="${RUNNER_TEMP}/agore-audio-call-verification.sql"
+          verification_output="${RUNNER_TEMP}/agore-audio-call-verification.csv"
+
+          cat > "$verification_sql" <<SQL
+          SELECT CASE
+            WHEN EXISTS (
+              SELECT 1
+              FROM supabase_migrations.schema_migrations
+              WHERE version = '${MIGRATION_VERSION}'
+            ) THEN 'LEDGER_REPAIR_VERIFIED'
+            ELSE 'LEDGER_REPAIR_MISSING'
+          END AS verification_status;
+          SQL
+
+          supabase db query \
+            --remote \
+            --read-only \
+            --output csv \
+            --file "$verification_sql" \
+            --workdir "$SUPABASE_WORKDIR" \
+            | tee "$verification_output"
+
+          if ! grep -Fq 'LEDGER_REPAIR_VERIFIED' "$verification_output"; then
+            echo "The migration ledger does not contain the expected version after the repair."
+            exit 1
+          fi
+
+          supabase migration list \
+            --remote \
+            --workdir "$SUPABASE_WORKDIR"
+
+          echo "The audio-call migration history entry is verified. No migration SQL was replayed."
