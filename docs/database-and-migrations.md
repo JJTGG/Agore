@@ -288,7 +288,7 @@ The approved approach is to use the guarded GitHub Actions workflow:
 
 `.github/workflows/repair-audio-call-migration-history.yml`
 
-The workflow uses read-only preflight and post-repair queries and the explicitly identified production project.
+The workflow uses read-only preflight and post-repair queries against the explicitly identified production project. Its preflight verifies actual column types, nullability and defaults; constraint expressions; index definitions and predicates; foreign-key targets and delete behavior; Realtime policy roles and expressions; grants; and the private helper function's security attributes.
 
 It does not run `supabase db push` or replay the migration SQL.
 
@@ -339,7 +339,7 @@ Completed:
 
 Outstanding:
 
-- [ ] Commit the reconciliation report and updated documentation.
+- [x] Commit the reconciliation report and updated documentation.
 - [ ] Confirm that CI passes for the committed changes.
 - [ ] Configure the GitHub production environment secrets and reviewer protection.
 - [ ] Dispatch the guarded audio-call history-repair workflow.
