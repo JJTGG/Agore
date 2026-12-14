@@ -106,7 +106,9 @@ Do not expose a generic SQL function that accepts arbitrary user IDs and returns
 
 ## 6. Rate limiting and abuse controls
 
-The existing `lib/security/rate-limit.ts` calls `agore_rate_limit`, but no migration in the current repository defines that function. Existing middleware rate limiting is authenticated-user scoped and explicitly excludes `/api/auth`. It is therefore not a valid foundation for unauthenticated recovery protection without further work.
+The existing `lib/security/rate-limit.ts` calls `agore_rate_limit`. Read-only inspection on 2026-12-14 confirmed that this function and its backing table exist in the live Agoré Supabase database, but neither has a corresponding migration in the current repository or an entry in the live migration history. Treat this as a migration-provenance gap, not as proof that the live function is absent.
+
+The live function is an authenticated-user, per-bucket fixed-window limiter. It requires `auth.uid()`, uses `private.agore_rate_limits` keyed by user and bucket, and runs as SECURITY INVOKER. Its current privileges permit execution by `authenticated` and `service_role`, not `anon` or PUBLIC. The backing table has RLS with a self-row policy. The function does not accept a code/grant identifier or a trusted client-network identity, and the existing middleware excludes `/api/auth` routes. It therefore cannot serve as the complete recovery abuse-control mechanism.
 
 Before recovery implementation, establish a reproducible rate-limiting mechanism with:
 - Limits by authenticated user and recovery action.
@@ -117,7 +119,7 @@ Before recovery implementation, establish a reproducible rate-limiting mechanism
 - Defined expiry, cleanup, observability, and fail-closed behavior.
 - Generic responses and bounded request bodies.
 
-Do not rely on client-side throttling, in-memory serverless counters, or the undocumented RPC.
+Do not rely on client-side throttling, in-memory serverless counters, or the live-but-untracked RPC as the sole recovery control. Reconcile its provenance separately without changing production as part of this work.
 
 The specific network-level provider and its trusted-IP contract remain an implementation decision. No provider is assumed by this design.
 
@@ -133,7 +135,9 @@ The specific network-level provider and its trusted-IP contract remain an implem
 
 ## 8. Security event recording
 
-The current `private.agore_events` ledger is a trigger-driven product activity ledger. It has no dedicated account-security event contract. Do not insert recovery events by pretending they are ordinary product events or administrative audit actions.
+The current `private.agore_events` ledger is a trigger-driven product activity ledger. Live inspection confirmed RLS is enabled and product-event triggers attach it to application tables including profiles, posts, comments, messaging, relationships, reports, and conversations. It has no dedicated account-security event contract. Do not insert recovery events by pretending they are ordinary product events.
+
+The current `private.admin_audit_events` ledger is also unsuitable: its live action and target constraints are limited to privileged administrative actions and administrative target types. It is not a general account-security history.
 
 Design a separate restricted security-event ledger for events such as:
 - Recovery codes issued, rotated, and revoked.
@@ -173,16 +177,20 @@ The notification provider, delivery guarantees, and retry/dead-letter behavior r
 
 Do not implement or enable recovery until all of the following are settled and tested:
 
-1. Reproducible rate-limit implementation and trusted network identity contract.
+1. Reproducible rate-limit implementation and trusted network identity contract; separately reconcile the live limiter's missing migration provenance.
 2. Server secret provisioning and HMAC key rotation/backup procedure.
-3. Exact Supabase Auth behavior for enrolling a replacement TOTP factor from an AAL1 session, and how the application constrains that session during recovery.
+3. Exact Supabase Auth behavior for enrolling a replacement TOTP factor from an AAL1 session, including the existing-factor case, and how the application constrains that session during recovery.
 4. Recovery-grant cookie/session binding and proxy route allowlist.
 5. Database schema, RPC ownership, grants, locking, and atomic event behavior.
 6. Security-event retention, access, and notification policy.
 7. Recovery-code count, printable format, and user-facing storage guidance.
 8. Abuse limits and operational response thresholds.
 
-The repository's preview deployment shares the production Supabase project. Do not test recovery writes, apply migrations, or exercise synthetic recovery flows against that preview. Use disposable local/CI PostgreSQL and an isolated Supabase project for Auth integration testing.
+Read-only inspection also confirmed that the current proxy applies AAL2 enforcement to authenticated application routes except the exact `/auth/mfa` page, while the `/api/auth` namespace is excluded from that proxy check. A recovery page nested under `/auth/mfa/` would not inherit the exact-page exception. Implementation must therefore add only the minimum explicit recovery-page exception and must validate the active recovery grant server-side on every recovery request; it must not widen the exception to ordinary application pages or privileged APIs.
+
+Supabase's current TOTP documentation describes enrollment as enroll → challenge → verify, with successful verification activating the factor and the session assurance level reflecting the completed second factor. This documents the normal flow, but does not settle Agoré's exact AAL1 recovery scenario. Verify that scenario using an isolated Supabase project and disposable test users before implementation.
+
+The live production migration history does not contain all migrations present on this development branch. The repository's preview deployment shares the production Supabase project. Do not test recovery writes, apply migrations, or exercise synthetic recovery flows against that preview. Use disposable local/CI PostgreSQL and an isolated Supabase project for Auth integration testing. No production database changes were made during this validation.
 
 ## 12. Acceptance rule
 
