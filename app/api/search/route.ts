@@ -72,7 +72,7 @@ async function getAuthenticatedUser() {
     return null;
   }
 
-  return user;
+  return { user, supabase };
 }
 
 async function getBlockedUserIds(
@@ -159,9 +159,9 @@ function normalizePost(post: PostQueryRow): Post {
 }
 
 export async function GET(request: Request) {
-  const user = await getAuthenticatedUser();
+  const auth = await getAuthenticatedUser();
 
-  if (!user) {
+  if (!auth) {
     return NextResponse.json(
       {
         error: "Authentication required.",
@@ -170,6 +170,7 @@ export async function GET(request: Request) {
     );
   }
 
+  const { user, supabase } = auth;
   const { searchParams } = new URL(request.url);
 
   const rawQuery = searchParams.get("q")?.trim() ?? "";
@@ -383,87 +384,51 @@ export async function GET(request: Request) {
   let groups: Group[] = [];
 
   if (searchTerm) {
-    const memberships: Array<{ conversation_id: string }> = [];
-    const pageSize = 500;
+    /*
+     * Group visibility is enforced by the authenticated conversations
+     * SELECT policy. Do not use the service-role client here: membership
+     * can change between a separate membership lookup and the group query.
+     */
+    const {
+      data: groupRows,
+      error: groupsError,
+    } = await supabase
+      .from("conversations")
+      .select(
+        `
+          id,
+          name,
+          description,
+          image_path,
+          created_by,
+          created_at,
+          updated_at
+        `,
+      )
+      .eq("type", "group")
+      .or(
+        `name.ilike.${postgrestLikePattern(queryText)},description.ilike.${postgrestLikePattern(queryText)}`,
+      )
+      .order("updated_at", {
+        ascending: false,
+      })
+      .limit(limit);
 
-    for (let offset = 0; ; offset += pageSize) {
-      const {
-        data: pageData,
-        error: membershipError,
-      } = await admin
-        .from("conversation_members")
-        .select("conversation_id")
-        .eq("user_id", user.id)
-        .is("left_at", null)
-        .order("conversation_id", { ascending: true })
-        .range(offset, offset + pageSize - 1);
+    if (groupsError) {
+      console.error(
+        "Failed to search Agore groups:",
+        groupsError,
+      );
 
-      if (membershipError) {
-        console.error(
-          "Failed to load Agore group memberships for search:",
-          membershipError,
-        );
-
-        return NextResponse.json(
-          {
-            error: "Unable to search groups.",
-          },
-          { status: 500 },
-        );
-      }
-
-      const page = pageData ?? [];
-      memberships.push(...page);
-      if (page.length < pageSize) break;
+      return NextResponse.json(
+        {
+          error: "Unable to search groups.",
+        },
+        { status: 500 },
+      );
     }
 
-    const groupConversationIds = [
-      ...new Set(memberships.map((membership) => membership.conversation_id)),
-    ];
-
-    if (groupConversationIds.length > 0) {
-      const {
-        data: groupRows,
-        error: groupsError,
-      } = await admin
-        .from("conversations")
-        .select(
-          `
-            id,
-            name,
-            description,
-            image_path,
-            created_by,
-            created_at,
-            updated_at
-          `,
-        )
-        .eq("type", "group")
-        .in("id", groupConversationIds)
-        .or(
-          `name.ilike.${postgrestLikePattern(queryText)},description.ilike.${postgrestLikePattern(queryText)}`,
-        )
-        .order("updated_at", {
-          ascending: false,
-        })
-        .limit(limit);
-
-      if (groupsError) {
-        console.error(
-          "Failed to search Agore groups:",
-          groupsError,
-        );
-
-        return NextResponse.json(
-          {
-            error: "Unable to search groups.",
-          },
-          { status: 500 },
-        );
-      }
-
-      groups = (groupRows ?? []) as Group[];
-    }
+    groups = (groupRows ?? []) as Group[];
   }
 
   const [
