@@ -5,6 +5,7 @@ import {
   recordLegalConsentForUser,
 } from "@/lib/legal-consent-server";
 import { createClient } from "@/lib/supabase/server";
+import { requiresMfaChallenge } from "@/lib/identity/account-policy";
 
 function clearLegacyInviteCookie(response: NextResponse) {
   response.cookies.set({
@@ -129,6 +130,32 @@ export async function GET(request: Request) {
 
       return redirectToAuth(requestUrl, "legal");
     }
+  }
+
+  const {
+    data: assurance,
+    error: assuranceError,
+  } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+
+  if (
+    assuranceError ||
+    requiresMfaChallenge(
+      assurance?.currentLevel,
+      assurance?.nextLevel,
+    )
+  ) {
+    const mfaDestination = new URL(
+      "/auth/mfa",
+      requestUrl.origin,
+    );
+
+    if (assuranceError) {
+      mfaDestination.searchParams.set("error", "assurance");
+    }
+
+    return clearLegacyInviteCookie(
+      NextResponse.redirect(mfaDestination),
+    );
   }
 
   const destination = new URL(

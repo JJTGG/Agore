@@ -7,6 +7,7 @@ import {
   isValidCountryCode,
   resolveAgeCohort,
   resolveAgeCohortFromAppMetadata,
+  requiresMfaChallenge,
   canCreateV1AccountType,
   TEEN_FEATURE_ACCESS,
   V1_ACCOUNT_TYPES,
@@ -178,4 +179,12 @@ test("recognizes only the legacy 18+ self-attestation as adult", () => {
     }),
     null,
   );
+});
+
+test("requires a second-factor challenge only when the session needs AAL2", () => {
+  assert.equal(requiresMfaChallenge("aal1", "aal2"), true);
+  assert.equal(requiresMfaChallenge(null, "aal2"), true);
+  assert.equal(requiresMfaChallenge("aal2", "aal2"), false);
+  assert.equal(requiresMfaChallenge("aal1", "aal1"), false);
+  assert.equal(requiresMfaChallenge("aal1", null), false);
 });

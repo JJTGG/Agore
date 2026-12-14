@@ -10,6 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import { createClient } from "@/lib/supabase/browser";
+import { requiresMfaChallenge } from "@/lib/identity/account-policy";
 
 type Mode = "signin" | "signup" | "recovery";
 type OAuthProvider = "google";
@@ -296,7 +297,27 @@ export default function AuthPage() {
           return;
         }
 
-        router.replace("/home");
+        const {
+          data: assurance,
+          error: assuranceError,
+        } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+
+        if (assuranceError) {
+          throw assuranceError;
+        }
+
+        if (!active) {
+          return;
+        }
+
+        router.replace(
+          requiresMfaChallenge(
+            assurance.currentLevel,
+            assurance.nextLevel,
+          )
+            ? "/auth/mfa"
+            : "/home",
+        );
         router.refresh();
       } catch (caughtError) {
         if (!active) {
@@ -504,7 +525,23 @@ export default function AuthPage() {
         throw signinError;
       }
 
-      router.replace("/home");
+      const {
+        data: assurance,
+        error: assuranceError,
+      } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+
+      if (assuranceError) {
+        throw assuranceError;
+      }
+
+      router.replace(
+        requiresMfaChallenge(
+          assurance.currentLevel,
+          assurance.nextLevel,
+        )
+          ? "/auth/mfa"
+          : "/home",
+      );
       router.refresh();
     } catch (caughtError) {
       setError(

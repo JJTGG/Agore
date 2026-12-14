@@ -7,6 +7,13 @@ export const V1_ACCOUNT_TYPES = [
 export type V1AccountType = (typeof V1_ACCOUNT_TYPES)[number];
 export type AgeCohort = "teen" | "adult";
 
+export function requiresMfaChallenge(
+  currentLevel: string | null | undefined,
+  nextLevel: string | null | undefined,
+) {
+  return nextLevel === "aal2" && currentLevel !== "aal2";
+}
+
 export function isValidCountryCode(value: string) {
   if (!/^[A-Z]{2}$/.test(value)) {
     return false;
