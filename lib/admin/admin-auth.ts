@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import type { User } from "@supabase/supabase-js";
 
+import { hasVerifiedTotpFactor } from "@/lib/identity/account-policy";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -100,6 +101,78 @@ export async function requireAdminAccess(
       response: privateJson(
         { error: "Authentication required." },
         401,
+      ),
+    };
+  }
+
+  const {
+    data: factorsData,
+    error: factorsError,
+  } = await supabase.auth.mfa.listFactors();
+
+  if (factorsError) {
+    console.error(
+      "Unable to verify Agore administrator MFA enrollment:",
+      factorsError,
+    );
+
+    return {
+      ok: false,
+      response: privateJson(
+        {
+          error: "Administrative security requirements could not be verified.",
+          code: "ADMIN_MFA_UNAVAILABLE",
+        },
+        503,
+      ),
+    };
+  }
+
+  if (!hasVerifiedTotpFactor(factorsData?.totp)) {
+    return {
+      ok: false,
+      response: privateJson(
+        {
+          error: "A verified authenticator is required for administrative access. Enroll one in Login & Security settings.",
+          code: "ADMIN_MFA_ENROLLMENT_REQUIRED",
+        },
+        403,
+      ),
+    };
+  }
+
+  const {
+    data: assurance,
+    error: assuranceError,
+  } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+
+  if (assuranceError) {
+    console.error(
+      "Unable to verify Agore administrator MFA assurance:",
+      assuranceError,
+    );
+
+    return {
+      ok: false,
+      response: privateJson(
+        {
+          error: "Administrative security requirements could not be verified.",
+          code: "ADMIN_MFA_UNAVAILABLE",
+        },
+        503,
+      ),
+    };
+  }
+
+  if (assurance.currentLevel !== "aal2") {
+    return {
+      ok: false,
+      response: privateJson(
+        {
+          error: "Complete authenticator verification before accessing administration.",
+          code: "ADMIN_MFA_REQUIRED",
+        },
+        403,
       ),
     };
   }
