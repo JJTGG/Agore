@@ -9,25 +9,29 @@
 | Production | Vercel project `agore`; production deployment is sourced from `main`; custom domain `agore.vercel.app`. | Production changes require explicit release approval. |
 | Development | Local developer environments use `.env.local` and the variables listed in `.env.example`. | Never commit real environment values. |
 | CI database | Disposable PostgreSQL 17 service used by the SEC-01/SEC-02 regression fixture. | Test data only; it is not a Supabase staging environment. |
-| Preview/staging | Not safe for application testing yet. | Keep non-`main` Vercel Git deployments disabled until Supabase staging is isolated. |
+| Beta preview | The `JJTGG-patch-1` Vercel preview URL is used as Agoré's beta access point. | It shares the production Supabase project; treat all database and storage operations as production-impacting. |
 
-The active development branch is `JJTGG-patch-1`. Vercel Git deployment configuration currently disables all branches except `main`. A Patch 1 preview deployment was briefly created from commit `c7c9e156903a30461a794b3f6443168ad8f544a9` before the environment audit found the issue below. Do not use that deployment for testing.
+The active development branch is `JJTGG-patch-1`; `main` remains the production branch. The current beta access URL is:
+
+`https://agore-git-jjtgg-patch-1-jayjaytgg-s-projects.vercel.app`
+
+New preview deployments from Patch 1 can update the beta version. This is a deployment/access distinction, not an isolated backend environment.
 
 ## 2. Preview environment isolation finding
 
-The Vercel project has SSO protection enabled for deployments except custom domains. This restricts who can open a preview, but it does not isolate the preview's data access.
+The beta preview is currently connected to the production Supabase project. Vercel preview deployment protection controls who can open the URL; it does not isolate database or storage access.
 
-The Preview environment currently has the production Supabase project URL and publishable key in its environment-variable targets. A Preview-targeted `SUPABASE_SERVICE_ROLE_KEY` also exists; its value was not decrypted or compared, so it must be treated as potentially production-connected until verified otherwise.
+This shared-backend arrangement is an explicitly accepted operational constraint for using the existing Patch 1 preview URL as the beta access point. It is not a staging environment and must not be described as one.
 
-**Required before previews are re-enabled:**
+**Required precautions while this arrangement remains in use:**
 
-1. Provision a separate Supabase staging project (or an explicitly isolated staging database with independent credentials and storage).
-2. Set Preview-targeted Supabase URL, publishable key, and service-role key to staging values only.
-3. Verify the Preview environment cannot read or write production data.
-4. Keep Vercel SSO protection enabled for preview deployments.
-5. Re-enable Patch 1 preview deployment only after those checks pass.
+1. Treat every database and storage write from the preview as a production operation.
+2. Do not run destructive tests, migration experiments, database resets, or synthetic bulk-data tests against the preview.
+3. Do not use the preview to validate changes that require an isolated database state or disposable user records.
+4. Keep preview access controlled; do not treat the URL as evidence that the backend is isolated.
+5. Keep `main` and the production custom domain separate from Patch 1 preview deployments.
 
-Do not attach `agore.vercel.app` or another production custom domain to a preview deployment.
+A separate Supabase staging project remains a future release-readiness improvement, but it is not a prerequisite for using the current preview URL as a controlled beta access point.
 
 ## 3. Environment-variable handling
 
@@ -57,10 +61,11 @@ Do not run a production restore or destructive recovery test as part of routine 
 
 1. Develop and validate changes on `JJTGG-patch-1`.
 2. Require GitHub CI to pass: regression tests, PostgreSQL 17 security fixture, TypeScript, production build, and dependency audit.
-3. When isolated staging exists, enable a protected Patch 1 preview and validate the application against staging-only data and credentials.
-4. Complete staging smoke tests, security checks, backup/restore evidence, and rollback review.
-5. Obtain explicit production-release approval before merging Patch 1 into `main`.
-6. Vercel treats `main` as the production branch and automatically creates a production deployment for new commits there. Verify the deployment and run production smoke checks after approval.
+3. Use the existing Patch 1 preview URL as the controlled beta access point, remembering that it shares production Supabase data and storage.
+4. Limit beta verification to non-destructive user journeys; do not run database or storage mutation tests against this preview.
+5. Complete security checks, backup/restore evidence, and rollback review before production release.
+6. Obtain explicit production-release approval before merging Patch 1 into `main`.
+7. Vercel treats `main` as the production branch and automatically creates a production deployment for new commits there. Verify the deployment and run production smoke checks after approval.
 
 A successful CI run is not production-release approval.
 
@@ -89,9 +94,9 @@ A forward corrective migration is preferred for schema defects when it can safel
 
 ## 7. Release-readiness exit checklist
 
-- [ ] Isolated Supabase staging project/database and storage configured.
-- [ ] Preview variables point only to staging; no production credentials are present in Preview.
-- [ ] Patch 1 preview deployment is SSO-protected and verified.
+- [ ] Beta preview URL is verified and access is appropriately controlled.
+- [ ] Shared production Supabase connection is clearly documented and treated as production-impacting.
+- [ ] Isolated Supabase staging project/database and storage configured before isolated integration testing is required.
 - [ ] Database backup schedule, retention, and PITR status documented from the actual plan.
 - [ ] Storage-object backup process documented and tested.
 - [ ] Database and media restore drill completed.
