@@ -112,7 +112,6 @@ export async function PATCH(request: Request) {
     display_name: parsedBody.data.display_name,
     username: parsedBody.data.username,
     bio,
-    updated_at: new Date().toISOString(),
     ...(parsedBody.data.location !== undefined
       ? {
           location:

@@ -814,6 +814,19 @@ export async function PATCH(
     `)
     .single();
 
+  if (
+    updateError?.code === "23514" ||
+    updateError?.message?.includes("AGORE_LAST_GROUP_ADMIN")
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          "The last group admin cannot be demoted or removed. Assign another admin first.",
+      },
+      { status: 409 },
+    );
+  }
+
   if (updateError || !updatedMembership) {
     console.error(
       "Failed to update Agore group member role:",
@@ -1017,6 +1030,19 @@ export async function DELETE(
       last_read_at
     `)
     .single();
+
+  if (
+    updateError?.code === "23514" ||
+    updateError?.message?.includes("AGORE_LAST_GROUP_ADMIN")
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          "The last group admin cannot leave or be removed. Assign another admin first.",
+      },
+      { status: 409 },
+    );
+  }
 
   if (updateError || !updatedMembership) {
     console.error(
