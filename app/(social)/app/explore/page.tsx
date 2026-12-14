@@ -402,6 +402,7 @@ function LoadMoreButton({
 export default function ExplorePage() {
   const router = useRouter();
   const requestSequence = useRef(0);
+  const appliedQuery = useRef("");
 
   const [query, setQuery] = useState("");
   const [people, setPeople] = useState<Person[]>([]);
@@ -450,6 +451,9 @@ export default function ExplorePage() {
     const requestId = ++requestSequence.current;
     const trimmedQuery = searchValue.trim();
 
+    setLoadingMorePeople(false);
+    setLoadingMorePosts(false);
+
     if (trimmedQuery.length === 1) {
       setError("Enter at least 2 characters to search.");
       setSearching(false);
@@ -458,6 +462,7 @@ export default function ExplorePage() {
       return;
     }
 
+    appliedQuery.current = trimmedQuery;
     const discoveryMode = trimmedQuery.length === 0;
 
     setSearching(true);
@@ -576,7 +581,7 @@ export default function ExplorePage() {
     const isPeople = kind === "people";
     if (isPeople ? loadingMorePeople : loadingMorePosts) return;
     const requestId = requestSequence.current;
-    const trimmedQuery = query.trim();
+    const trimmedQuery = appliedQuery.current;
     const params = new URLSearchParams({
       limit: "20",
       peopleOffset: String(isPeople ? people.length : 0),
@@ -633,8 +638,10 @@ export default function ExplorePage() {
       if (requestId !== requestSequence.current) return;
       setError(requestError instanceof Error ? requestError.message : "Unable to load more results.");
     } finally {
-      if (isPeople) setLoadingMorePeople(false);
-      else setLoadingMorePosts(false);
+      if (requestId === requestSequence.current) {
+        if (isPeople) setLoadingMorePeople(false);
+        else setLoadingMorePosts(false);
+      }
     }
   }
 
