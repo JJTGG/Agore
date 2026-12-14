@@ -474,135 +474,61 @@ export async function POST(
     );
   }
 
-  const {
-    data: existingMembership,
-    error: existingMembershipError,
-  } = await admin
-    .from("conversation_members")
-    .select("user_id, role, left_at")
-    .eq("conversation_id", conversationId)
-    .eq("user_id", targetUserId)
-    .maybeSingle();
+  const { data: addResult, error: addError } = await admin.rpc(
+    "agore_add_group_member",
+    {
+      p_conversation_id: conversationId,
+      p_actor_id: user.id,
+      p_target_user_id: targetUserId,
+    },
+  );
 
-  if (existingMembershipError) {
-    console.error(
-      "Failed to check existing Agore group membership:",
-      existingMembershipError,
-    );
+  if (addError) {
+    if (addError.code === "42501") {
+      return NextResponse.json(
+        { error: "Only group admins can add members." },
+        { status: 403 },
+      );
+    }
 
+    if (addError.code === "23505") {
+      return NextResponse.json(
+        { error: "That user is already a member of this group." },
+        { status: 409 },
+      );
+    }
+
+    if (
+      addError.code === "23514" &&
+      addError.message?.includes("AGORE_GROUP_MEMBER_LIMIT")
+    ) {
+      return NextResponse.json(
+        { error: "This group has reached its 50-member limit." },
+        { status: 400 },
+      );
+    }
+
+    if (addError.code === "P0002") {
+      return NextResponse.json(
+        { error: "User or group is unavailable." },
+        { status: 404 },
+      );
+    }
+
+    console.error("Failed to add Agore group member:", addError);
     return NextResponse.json(
       { error: "Unable to add the member." },
       { status: 500 },
     );
   }
 
-  if (
-    existingMembership &&
-    existingMembership.left_at === null
-  ) {
+  const membership = (addResult as { member?: Record<string, unknown> } | null)?.member;
+
+  if (!membership) {
     return NextResponse.json(
-      {
-        error: "That user is already a member of this group.",
-      },
-      { status: 409 },
-    );
-  }
-
-  const {
-    data: activeMemberCountRows,
-    error: memberCountError,
-  } = await admin
-    .from("conversation_members")
-    .select("user_id")
-    .eq("conversation_id", conversationId)
-    .is("left_at", null);
-
-  if (memberCountError) {
-    console.error(
-      "Failed to count Agore group members:",
-      memberCountError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to add the member." },
+      { error: "Unable to verify the new group membership." },
       { status: 500 },
     );
-  }
-
-  if ((activeMemberCountRows?.length ?? 0) >= 50) {
-    return NextResponse.json(
-      { error: "This group has reached its 50-member limit." },
-      { status: 400 },
-    );
-  }
-
-  let membership;
-
-  if (existingMembership) {
-    const { data, error } = await admin
-      .from("conversation_members")
-      .update({
-        role: "member",
-        joined_at: new Date().toISOString(),
-        left_at: null,
-        last_read_at: null,
-      })
-      .eq("conversation_id", conversationId)
-      .eq("user_id", targetUserId)
-      .select(`
-        conversation_id,
-        user_id,
-        role,
-        joined_at,
-        left_at,
-        last_read_at
-      `)
-      .single();
-
-    if (error || !data) {
-      console.error(
-        "Failed to re-add Agore group member:",
-        error,
-      );
-
-      return NextResponse.json(
-        { error: "Unable to add the member." },
-        { status: 500 },
-      );
-    }
-
-    membership = data;
-  } else {
-    const { data, error } = await admin
-      .from("conversation_members")
-      .insert({
-        conversation_id: conversationId,
-        user_id: targetUserId,
-        role: "member",
-      })
-      .select(`
-        conversation_id,
-        user_id,
-        role,
-        joined_at,
-        left_at,
-        last_read_at
-      `)
-      .single();
-
-    if (error || !data) {
-      console.error(
-        "Failed to add Agore group member:",
-        error,
-      );
-
-      return NextResponse.json(
-        { error: "Unable to add the member." },
-        { status: 500 },
-      );
-    }
-
-    membership = data;
   }
 
   return NextResponse.json(
@@ -643,8 +569,7 @@ export async function PATCH(
     );
   }
 
-  const parsedBody =
-    updateMemberRoleSchema.safeParse(body);
+  const parsedBody = updateMemberRoleSchema.safeParse(body);
 
   if (!parsedBody.success) {
     return NextResponse.json(
@@ -657,192 +582,50 @@ export async function PATCH(
     );
   }
 
-  const {
-    userId: targetUserId,
-    role: requestedRole,
-  } = parsedBody.data;
-
   const admin = createAdminClient();
+  const { data, error } = await admin.rpc(
+    "agore_update_group_member_role",
+    {
+      p_conversation_id: conversationId,
+      p_actor_id: user.id,
+      p_target_user_id: parsedBody.data.userId,
+      p_role: parsedBody.data.role,
+    },
+  );
 
-  const {
-    conversation,
-    response: conversationResponse,
-  } = await getGroupConversation(admin, conversationId);
-
-  if (!conversation) {
-    return conversationResponse;
-  }
-
-  const {
-    data: callerMembership,
-    error: callerMembershipError,
-  } = await admin
-    .from("conversation_members")
-    .select("role")
-    .eq("conversation_id", conversationId)
-    .eq("user_id", user.id)
-    .is("left_at", null)
-    .maybeSingle();
-
-  if (callerMembershipError) {
-    console.error(
-      "Failed to verify Agore group admin access:",
-      callerMembershipError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to update member role." },
-      { status: 500 },
-    );
-  }
-
-  if (
-    !callerMembership ||
-    callerMembership.role !== "admin"
-  ) {
-    return NextResponse.json(
-      { error: "Only group admins can change member roles." },
-      { status: 403 },
-    );
-  }
-
-  const {
-    data: targetMembership,
-    error: targetMembershipError,
-  } = await admin
-    .from("conversation_members")
-    .select(`
-      conversation_id,
-      user_id,
-      role,
-      joined_at,
-      left_at,
-      last_read_at
-    `)
-    .eq("conversation_id", conversationId)
-    .eq("user_id", targetUserId)
-    .is("left_at", null)
-    .maybeSingle();
-
-  if (targetMembershipError) {
-    console.error(
-      "Failed to load Agore target group membership:",
-      targetMembershipError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to update member role." },
-      { status: 500 },
-    );
-  }
-
-  if (!targetMembership) {
-    return NextResponse.json(
-      {
-        error:
-          "That user is not an active member of this group.",
-      },
-      { status: 404 },
-    );
-  }
-
-  if (targetMembership.role === requestedRole) {
-    return NextResponse.json({
-      member: targetMembership,
-      changed: false,
-    });
-  }
-
-  if (
-    requestedRole === "member" &&
-    targetMembership.role === "admin"
-  ) {
-    const {
-      count: adminCount,
-      error: adminCountError,
-    } = await admin
-      .from("conversation_members")
-      .select("user_id", {
-        count: "exact",
-        head: true,
-      })
-      .eq("conversation_id", conversationId)
-      .eq("role", "admin")
-      .is("left_at", null);
-
-    if (adminCountError) {
-      console.error(
-        "Failed to count Agore group admins:",
-        adminCountError,
-      );
-
+  if (error) {
+    if (error.code === "42501") {
       return NextResponse.json(
-        { error: "Unable to update member role." },
-        { status: 500 },
+        { error: "Only group admins can change member roles." },
+        { status: 403 },
       );
     }
 
-    if ((adminCount ?? 0) <= 1) {
+    if (error.code === "P0002") {
       return NextResponse.json(
-        {
-          error:
-            "The last group admin cannot be demoted. Promote another member first.",
-        },
-        { status: 400 },
+        { error: "The group or active member could not be found." },
+        { status: 404 },
       );
     }
-  }
 
-  const {
-    data: updatedMembership,
-    error: updateError,
-  } = await admin
-    .from("conversation_members")
-    .update({
-      role: requestedRole,
-    })
-    .eq("conversation_id", conversationId)
-    .eq("user_id", targetUserId)
-    .is("left_at", null)
-    .select(`
-      conversation_id,
-      user_id,
-      role,
-      joined_at,
-      left_at,
-      last_read_at
-    `)
-    .single();
+    if (
+      error.code === "23514" &&
+      error.message?.includes("AGORE_LAST_GROUP_ADMIN")
+    ) {
+      return NextResponse.json(
+        { error: "The last group admin cannot be demoted. Assign another admin first." },
+        { status: 409 },
+      );
+    }
 
-  if (
-    updateError?.code === "23514" ||
-    updateError?.message?.includes("AGORE_LAST_GROUP_ADMIN")
-  ) {
-    return NextResponse.json(
-      {
-        error:
-          "The last group admin cannot be demoted or removed. Assign another admin first.",
-      },
-      { status: 409 },
-    );
-  }
-
-  if (updateError || !updatedMembership) {
-    console.error(
-      "Failed to update Agore group member role:",
-      updateError,
-    );
-
+    console.error("Failed to update Agore group member role:", error);
     return NextResponse.json(
       { error: "Unable to update member role." },
       { status: 500 },
     );
   }
 
-  return NextResponse.json({
-    member: updatedMembership,
-    changed: true,
-  });
+  return NextResponse.json(data);
 }
 
 export async function DELETE(
@@ -864,13 +647,10 @@ export async function DELETE(
   let targetUserId = user.id;
 
   try {
-    const url = new URL(request.url);
-    const requestedUserId = url.searchParams.get("userId");
+    const requestedUserId = new URL(request.url).searchParams.get("userId");
 
     if (requestedUserId) {
-      if (
-        !z.string().uuid().safeParse(requestedUserId).success
-      ) {
+      if (!z.string().uuid().safeParse(requestedUserId).success) {
         return NextResponse.json(
           { error: "Invalid member user ID." },
           { status: 400 },
@@ -887,177 +667,46 @@ export async function DELETE(
   }
 
   const admin = createAdminClient();
+  const { data, error } = await admin.rpc(
+    "agore_remove_group_member",
+    {
+      p_conversation_id: conversationId,
+      p_actor_id: user.id,
+      p_target_user_id: targetUserId,
+    },
+  );
 
-  const {
-    conversation,
-    response: conversationResponse,
-  } = await getGroupConversation(admin, conversationId);
-
-  if (!conversation) {
-    return conversationResponse;
-  }
-
-  const {
-    data: callerMembership,
-    error: callerMembershipError,
-  } = await admin
-    .from("conversation_members")
-    .select("role")
-    .eq("conversation_id", conversationId)
-    .eq("user_id", user.id)
-    .is("left_at", null)
-    .maybeSingle();
-
-  if (callerMembershipError) {
-    console.error(
-      "Failed to verify Agore group member removal permissions:",
-      callerMembershipError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to update group membership." },
-      { status: 500 },
-    );
-  }
-
-  if (!callerMembership) {
-    return NextResponse.json(
-      { error: "You are not a member of this group." },
-      { status: 403 },
-    );
-  }
-
-  const removingSomeoneElse = targetUserId !== user.id;
-
-  if (
-    removingSomeoneElse &&
-    callerMembership.role !== "admin"
-  ) {
-    return NextResponse.json(
-      { error: "Only group admins can remove other members." },
-      { status: 403 },
-    );
-  }
-
-  const {
-    data: targetMembership,
-    error: targetMembershipError,
-  } = await admin
-    .from("conversation_members")
-    .select("user_id, role, left_at")
-    .eq("conversation_id", conversationId)
-    .eq("user_id", targetUserId)
-    .is("left_at", null)
-    .maybeSingle();
-
-  if (targetMembershipError) {
-    console.error(
-      "Failed to load Agore target group membership:",
-      targetMembershipError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to update group membership." },
-      { status: 500 },
-    );
-  }
-
-  if (!targetMembership) {
-    return NextResponse.json(
-      {
-        error:
-          "That user is not an active member of this group.",
-      },
-      { status: 404 },
-    );
-  }
-
-  if (targetMembership.role === "admin") {
-    const {
-      count: adminCount,
-      error: adminCountError,
-    } = await admin
-      .from("conversation_members")
-      .select("user_id", {
-        count: "exact",
-        head: true,
-      })
-      .eq("conversation_id", conversationId)
-      .eq("role", "admin")
-      .is("left_at", null);
-
-    if (adminCountError) {
-      console.error(
-        "Failed to count Agore group admins:",
-        adminCountError,
-      );
-
+  if (error) {
+    if (error.code === "42501") {
       return NextResponse.json(
-        { error: "Unable to update group membership." },
-        { status: 500 },
+        { error: "Only group admins can remove other members." },
+        { status: 403 },
       );
     }
 
-    if ((adminCount ?? 0) <= 1) {
+    if (error.code === "P0002") {
       return NextResponse.json(
-        {
-          error:
-            "The last group admin cannot leave or be removed. Assign another admin first.",
-        },
-        { status: 400 },
+        { error: "The group or active member could not be found." },
+        { status: 404 },
       );
     }
-  }
 
-  const {
-    data: updatedMembership,
-    error: updateError,
-  } = await admin
-    .from("conversation_members")
-    .update({
-      left_at: new Date().toISOString(),
-      last_read_at: null,
-    })
-    .eq("conversation_id", conversationId)
-    .eq("user_id", targetUserId)
-    .is("left_at", null)
-    .select(`
-      conversation_id,
-      user_id,
-      role,
-      joined_at,
-      left_at,
-      last_read_at
-    `)
-    .single();
+    if (
+      error.code === "23514" &&
+      error.message?.includes("AGORE_LAST_GROUP_ADMIN")
+    ) {
+      return NextResponse.json(
+        { error: "The last group admin cannot leave or be removed. Assign another admin first." },
+        { status: 409 },
+      );
+    }
 
-  if (
-    updateError?.code === "23514" ||
-    updateError?.message?.includes("AGORE_LAST_GROUP_ADMIN")
-  ) {
-    return NextResponse.json(
-      {
-        error:
-          "The last group admin cannot leave or be removed. Assign another admin first.",
-      },
-      { status: 409 },
-    );
-  }
-
-  if (updateError || !updatedMembership) {
-    console.error(
-      "Failed to update Agore group membership:",
-      updateError,
-    );
-
+    console.error("Failed to update Agore group membership:", error);
     return NextResponse.json(
       { error: "Unable to update group membership." },
       { status: 500 },
     );
   }
 
-  return NextResponse.json({
-    member: updatedMembership,
-    left: targetUserId === user.id,
-  });
+  return NextResponse.json(data);
 }

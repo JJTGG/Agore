@@ -162,6 +162,13 @@ VALUES
   ('00000000-0000-0000-0000-000000000001', 'admin-one', 'Admin One'),
   ('00000000-0000-0000-0000-000000000002', 'admin-two', 'Admin Two');
 
+INSERT INTO public.profiles (id, username, display_name)
+VALUES ('00000000-0000-0000-0000-000000000003', 'member-three', 'Member Three');
+
+INSERT INTO public.conversation_members (conversation_id, user_id, role)
+VALUES
+  ('10000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000002', 'member');
+
 INSERT INTO public.conversations (id, type)
 VALUES
   ('10000000-0000-0000-0000-000000000001', 'group'),
@@ -244,5 +251,154 @@ BEGIN
   END IF;
 END;
 $final_assertions$;
+
+
+-- Server-only RPCs enforce actor permissions and serialize membership changes.
+DO $rpc_privileges$
+BEGIN
+  IF has_function_privilege('authenticated', 'public.agore_add_group_member(uuid,uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.agore_update_group_member_role(uuid,uuid,uuid,text)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.agore_remove_group_member(uuid,uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'untrusted roles can execute group membership RPCs';
+  END IF;
+
+  IF NOT has_function_privilege('service_role', 'public.agore_add_group_member(uuid,uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.agore_update_group_member_role(uuid,uuid,uuid,text)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.agore_remove_group_member(uuid,uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'service_role cannot execute group membership RPCs';
+  END IF;
+END;
+$rpc_privileges$;
+
+SET ROLE service_role;
+DO $rpc_authorization$
+BEGIN
+  BEGIN
+    PERFORM public.agore_update_group_member_role(
+      '10000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000001',
+      'member'
+    );
+    RAISE EXCEPTION 'non-admin role update was not rejected';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  PERFORM public.agore_update_group_member_role(
+    '10000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000002',
+    'admin'
+  );
+
+  PERFORM public.agore_update_group_member_role(
+    '10000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000001',
+    'member'
+  );
+
+  BEGIN
+    PERFORM public.agore_update_group_member_role(
+      '10000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000002',
+      'member'
+    );
+    RAISE EXCEPTION 'last-admin RPC demotion was not rejected';
+  EXCEPTION WHEN check_violation THEN
+    IF SQLERRM <> 'AGORE_LAST_GROUP_ADMIN' THEN
+      RAISE;
+    END IF;
+  END;
+
+  BEGIN
+    PERFORM public.agore_add_group_member(
+      '10000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000003'
+    );
+    RAISE EXCEPTION 'non-admin add-member RPC was not rejected';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  PERFORM public.agore_add_group_member(
+    '10000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000003'
+  );
+
+  BEGIN
+    PERFORM public.agore_remove_group_member(
+      '10000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000002'
+    );
+    RAISE EXCEPTION 'non-admin removal RPC was not rejected';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    NULL;
+  END;
+
+  PERFORM public.agore_remove_group_member(
+    '10000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000003'
+  );
+
+  BEGIN
+    PERFORM public.agore_remove_group_member(
+      '10000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000002'
+    );
+    RAISE EXCEPTION 'last-admin RPC removal was not rejected';
+  EXCEPTION WHEN check_violation THEN
+    IF SQLERRM <> 'AGORE_LAST_GROUP_ADMIN' THEN
+      RAISE;
+    END IF;
+  END;
+
+  PERFORM public.agore_remove_group_member(
+    '10000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000001'
+  );
+END;
+$rpc_authorization$;
+RESET ROLE;
+
+DO $rpc_assertions$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public.conversation_members
+    WHERE conversation_id = '10000000-0000-0000-0000-000000000002'
+      AND user_id = '00000000-0000-0000-0000-000000000003'
+      AND left_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'removed group member remains active';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.conversation_members
+    WHERE conversation_id = '10000000-0000-0000-0000-000000000002'
+      AND user_id = '00000000-0000-0000-0000-000000000001'
+      AND left_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'member self-leave was not persisted';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.conversation_members
+    WHERE conversation_id = '10000000-0000-0000-0000-000000000002'
+      AND user_id = '00000000-0000-0000-0000-000000000002'
+      AND role = 'admin'
+      AND left_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'the remaining group admin was unexpectedly changed';
+  END IF;
+END;
+$rpc_assertions$;
 
 \echo 'SEC-01/SEC-02 profile and membership privilege tests passed'
