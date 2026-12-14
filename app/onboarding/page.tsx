@@ -16,6 +16,7 @@ export default function OnboardingPage() {
   const [displayName, setDisplayName] = useState("");
   const [username, setUsername] = useState("");
   const [bio, setBio] = useState("");
+  const [accountType, setAccountType] = useState<"personal" | "creator" | "organization">("personal");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -34,6 +35,7 @@ export default function OnboardingPage() {
           displayName,
           username: normalizeUsername(username),
           bio,
+          accountType,
         }),
       });
 
@@ -77,6 +79,25 @@ export default function OnboardingPage() {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-5">
+            <label className="block">
+              <span className="mb-2 block text-sm font-medium">
+                Account type
+              </span>
+              <select
+                value={accountType}
+                onChange={(event) =>
+                  setAccountType(event.target.value as "personal" | "creator" | "organization")
+                }
+                className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 outline-none transition focus:border-[var(--accent)]"
+              >
+                <option value="personal">Personal</option>
+                <option value="creator">Creator</option>
+                <option value="organization">Organization</option>
+              </select>
+              <span className="mt-2 block text-xs text-[var(--muted)]">
+                Choose the account category that best describes how you will use Agoré.
+              </span>
+            </label>
             <label className="block">
               <span className="mb-2 block text-sm font-medium">
                 Display name

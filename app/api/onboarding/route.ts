@@ -15,6 +15,7 @@ const onboardingSchema = z.object({
       "Username must be 3–24 characters and use only letters, numbers, or underscores.",
     ),
   bio: z.string().trim().max(160).optional(),
+  accountType: z.enum(["personal", "creator", "organization"]).default("personal"),
 });
 
 export async function POST(request: Request) {
@@ -110,6 +111,7 @@ export async function POST(request: Request) {
           display_name: parsed.data.displayName,
           username: parsed.data.username,
           bio: parsed.data.bio || null,
+          account_type: parsed.data.accountType,
         });
 
       if (profileError) {
