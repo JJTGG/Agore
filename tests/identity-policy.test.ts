@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  assessV1AgeEligibility,
+  canAdministerOrganization,
+  canCreateV1AccountType,
+  TEEN_FEATURE_ACCESS,
+  V1_ACCOUNT_TYPES,
+} from "../lib/identity/account-policy";
+
+const today = new Date("2026-12-14T12:00:00.000Z");
+
+test("enforces the approved 16-year minimum at the exact birthday boundary", () => {
+  assert.equal(
+    assessV1AgeEligibility("2010-12-14", today).reason,
+    "under_minimum_age",
+  );
+  assert.equal(
+    assessV1AgeEligibility("2010-12-13", today).cohort,
+    "teen",
+  );
+  assert.equal(
+    assessV1AgeEligibility("2008-12-14", today).cohort,
+    "adult",
+  );
+});
+
+test("rejects malformed, impossible, and future dates of birth", () => {
+  assert.equal(
+    assessV1AgeEligibility("2010-02-30", today).reason,
+    "invalid_date",
+  );
+  assert.equal(
+    assessV1AgeEligibility("14/12/2010", today).reason,
+    "invalid_date",
+  );
+  assert.equal(
+    assessV1AgeEligibility("2027-01-01", today).reason,
+    "future_date",
+  );
+});
+
+test("calculates the adult transition date for teen accounts without retaining DOB", () => {
+  const result = assessV1AgeEligibility("2010-12-13", today);
+
+  assert.equal(result.eligible, true);
+
+  if (result.eligible) {
+    assert.equal(result.cohort, "teen");
+    assert.equal(result.adultTransitionDate, "2028-12-13");
+  }
+});
+
+test("allows Personal and non-monetized Creator contexts for teens only", () => {
+  assert.deepEqual(V1_ACCOUNT_TYPES, [
+    "personal",
+    "creator",
+    "organization",
+  ]);
+  assert.equal(canCreateV1AccountType("teen", "personal"), true);
+  assert.equal(canCreateV1AccountType("teen", "creator"), true);
+  assert.equal(canCreateV1AccountType("teen", "organization"), false);
+  assert.equal(canCreateV1AccountType("adult", "organization"), true);
+});
+
+test("requires adult cohort and MFA for Organization administration", () => {
+  assert.equal(canAdministerOrganization("teen", true), false);
+  assert.equal(canAdministerOrganization("adult", false), false);
+  assert.equal(canAdministerOrganization("adult", true), true);
+});
+
+test("keeps teen financial, paid, and LIVE capabilities disabled", () => {
+  assert.equal(TEEN_FEATURE_ACCESS.freeSocialContent, true);
+  assert.equal(TEEN_FEATURE_ACCESS.freeCommunities, true);
+  assert.equal(TEEN_FEATURE_ACCESS.freeEvents, true);
+  assert.equal(TEEN_FEATURE_ACCESS.freeStickers, true);
+  assert.equal(TEEN_FEATURE_ACCESS.giftWallet, false);
+  assert.equal(TEEN_FEATURE_ACCESS.creditPurchases, false);
+  assert.equal(TEEN_FEATURE_ACCESS.paidGifting, false);
+  assert.equal(TEEN_FEATURE_ACCESS.crypto, false);
+  assert.equal(TEEN_FEATURE_ACCESS.creatorPayouts, false);
+  assert.equal(TEEN_FEATURE_ACCESS.paidSubscriptions, false);
+  assert.equal(TEEN_FEATURE_ACCESS.paidStickers, false);
+  assert.equal(TEEN_FEATURE_ACCESS.liveHosting, false);
+});

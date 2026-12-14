@@ -15,7 +15,6 @@ const onboardingSchema = z.object({
       "Username must be 3–24 characters and use only letters, numbers, or underscores.",
     ),
   bio: z.string().trim().max(160).optional(),
-  accountType: z.enum(["personal", "creator", "organization"]).default("personal"),
 });
 
 export async function POST(request: Request) {
@@ -111,7 +110,6 @@ export async function POST(request: Request) {
           display_name: parsed.data.displayName,
           username: parsed.data.username,
           bio: parsed.data.bio || null,
-          account_type: parsed.data.accountType,
         });
 
       if (profileError) {
@@ -127,9 +125,6 @@ export async function POST(request: Request) {
           );
         }
 
-        // A concurrent request may have created this user's profile
-        // after the initial lookup. Distinguish that case from a
-        // username collision belonging to another account.
         const {
           data: concurrentProfile,
           error: concurrentProfileLookupError,
@@ -160,11 +155,6 @@ export async function POST(request: Request) {
       }
     }
 
-    // Always initialize these records, including when the profile
-    // already exists. This makes retries recover from partial failure.
-    //
-    // Only user_id is supplied. Existing preference values are not
-    // intentionally replaced; missing rows use database defaults.
     const [
       { error: preferencesError },
       { error: settingsError },

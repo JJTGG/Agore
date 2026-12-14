@@ -1,0 +1,164 @@
+export const V1_ACCOUNT_TYPES = [
+  "personal",
+  "creator",
+  "organization",
+] as const;
+
+export type V1AccountType = (typeof V1_ACCOUNT_TYPES)[number];
+export type AgeCohort = "teen" | "adult";
+
+export type AgeAssessment =
+  | {
+      eligible: false;
+      reason: "invalid_date" | "future_date" | "under_minimum_age";
+      age: number | null;
+      cohort: null;
+      adultTransitionDate: null;
+    }
+  | {
+      eligible: true;
+      reason: null;
+      age: number;
+      cohort: AgeCohort;
+      adultTransitionDate: string | null;
+    };
+
+const MINIMUM_ACCOUNT_AGE = 16;
+const ADULT_AGE = 18;
+
+function parseDateOnly(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return null;
+  }
+
+  const [year, month, day] = value.split("-").map(Number);
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+
+  if (
+    parsed.getUTCFullYear() !== year ||
+    parsed.getUTCMonth() !== month - 1 ||
+    parsed.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return { year, month, day };
+}
+
+function dateParts(value: Date) {
+  return {
+    year: value.getUTCFullYear(),
+    month: value.getUTCMonth() + 1,
+    day: value.getUTCDate(),
+  };
+}
+
+function addYears(date: { year: number; month: number; day: number }, years: number) {
+  const transition = new Date(
+    Date.UTC(date.year + years, date.month - 1, date.day),
+  );
+
+  return transition.toISOString().slice(0, 10);
+}
+
+export function assessV1AgeEligibility(
+  dateOfBirth: string,
+  today = new Date(),
+): AgeAssessment {
+  const birthDate = parseDateOnly(dateOfBirth);
+
+  if (!birthDate) {
+    return {
+      eligible: false,
+      reason: "invalid_date",
+      age: null,
+      cohort: null,
+      adultTransitionDate: null,
+    };
+  }
+
+  const currentDate = dateParts(today);
+
+  const future =
+    birthDate.year > currentDate.year ||
+    (birthDate.year === currentDate.year &&
+      birthDate.month > currentDate.month) ||
+    (birthDate.year === currentDate.year &&
+      birthDate.month === currentDate.month &&
+      birthDate.day > currentDate.day);
+
+  if (future) {
+    return {
+      eligible: false,
+      reason: "future_date",
+      age: null,
+      cohort: null,
+      adultTransitionDate: null,
+    };
+  }
+
+  let age = currentDate.year - birthDate.year;
+
+  if (
+    currentDate.month < birthDate.month ||
+    (currentDate.month === birthDate.month &&
+      currentDate.day < birthDate.day)
+  ) {
+    age -= 1;
+  }
+
+  if (age < MINIMUM_ACCOUNT_AGE) {
+    return {
+      eligible: false,
+      reason: "under_minimum_age",
+      age,
+      cohort: null,
+      adultTransitionDate: null,
+    };
+  }
+
+  const cohort: AgeCohort =
+    age < ADULT_AGE ? "teen" : "adult";
+
+  return {
+    eligible: true,
+    reason: null,
+    age,
+    cohort,
+    adultTransitionDate:
+      cohort === "teen" ? addYears(birthDate, ADULT_AGE) : null,
+  };
+}
+
+export function canCreateV1AccountType(
+  cohort: AgeCohort,
+  accountType: V1AccountType,
+) {
+  if (cohort === "teen") {
+    return accountType === "personal" || accountType === "creator";
+  }
+
+  return V1_ACCOUNT_TYPES.includes(accountType);
+}
+
+export function canAdministerOrganization(
+  cohort: AgeCohort,
+  mfaEnabled: boolean,
+) {
+  return cohort === "adult" && mfaEnabled;
+}
+
+export const TEEN_FEATURE_ACCESS = {
+  freeSocialContent: true,
+  freeCommunities: true,
+  freeEvents: true,
+  freeStickers: true,
+  giftWallet: false,
+  creditPurchases: false,
+  paidGifting: false,
+  crypto: false,
+  creatorPayouts: false,
+  paidSubscriptions: false,
+  paidStickers: false,
+  liveHosting: false,
+} as const;
