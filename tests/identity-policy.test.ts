@@ -8,6 +8,7 @@ import {
   resolveAgeCohort,
   resolveAgeCohortFromAppMetadata,
   requiresMfaChallenge,
+  getSafeAuthReturnPath,
   canCreateV1AccountType,
   TEEN_FEATURE_ACCESS,
   V1_ACCOUNT_TYPES,
@@ -204,4 +205,14 @@ test("requires a second-factor challenge only when the session needs AAL2", () =
   assert.equal(requiresMfaChallenge("aal2", "aal2"), false);
   assert.equal(requiresMfaChallenge("aal1", "aal1"), false);
   assert.equal(requiresMfaChallenge("aal1", null), false);
+});
+
+test("restricts post-MFA return paths to known internal destinations", () => {
+  assert.equal(getSafeAuthReturnPath("/auth/update-password"), "/auth/update-password");
+  assert.equal(getSafeAuthReturnPath("/onboarding"), "/onboarding");
+  assert.equal(getSafeAuthReturnPath("/home"), "/home");
+  assert.equal(getSafeAuthReturnPath("https://attacker.example"), "/home");
+  assert.equal(getSafeAuthReturnPath("//attacker.example"), "/home");
+  assert.equal(getSafeAuthReturnPath("/admin"), "/home");
+  assert.equal(getSafeAuthReturnPath(null), "/home");
 });
