@@ -1,6 +1,9 @@
 
 import { createServerClient } from "@supabase/ssr";
-import { requiresMfaChallenge } from "@/lib/identity/account-policy";
+import {
+  getSafeAuthReturnPath,
+  requiresMfaChallenge,
+} from "@/lib/identity/account-policy";
 import {
   NextResponse,
   type NextRequest,
@@ -135,6 +138,10 @@ export async function updateSession(
       const verificationUrl = request.nextUrl.clone();
       verificationUrl.pathname = "/auth/mfa";
       verificationUrl.search = "";
+      verificationUrl.searchParams.set(
+        "next",
+        getSafeAuthReturnPath(pathname),
+      );
       const verificationResponse = NextResponse.redirect(verificationUrl);
       response.cookies.getAll().forEach((cookie) => {
         verificationResponse.cookies.set(cookie);
@@ -161,6 +168,10 @@ export async function updateSession(
       const verificationUrl = request.nextUrl.clone();
       verificationUrl.pathname = "/auth/mfa";
       verificationUrl.search = "";
+      verificationUrl.searchParams.set(
+        "next",
+        getSafeAuthReturnPath(pathname),
+      );
       const verificationResponse = NextResponse.redirect(verificationUrl);
       response.cookies.getAll().forEach((cookie) => {
         verificationResponse.cookies.set(cookie);
