@@ -6,12 +6,18 @@ import {
   createLegalConsentToken,
   LEGAL_CONSENT_COOKIE,
 } from "@/lib/legal-consent-server";
+import {
+  assessV1AgeEligibility,
+  isValidCountryCode,
+} from "@/lib/identity/account-policy";
 
 const MAX_REQUEST_BODY_BYTES = 2048;
 
 const requestSchema = z.object({
   mode: z.enum(["email", "oauth"]),
   email: z.string().trim().email().max(320).optional(),
+  dateOfBirth: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/),
+  countryCode: z.string().trim().regex(/^[A-Za-z]{2}$/).transform((value) => value.toUpperCase()),
   ageConfirmed: z.literal(true),
   legalAccepted: z.literal(true),
 }).strict();
@@ -69,7 +75,27 @@ export async function POST(request: Request) {
     );
   }
 
-  const { mode, email } = parsed.data;
+  const { mode, email, dateOfBirth, countryCode } = parsed.data;
+  const ageAssessment = assessV1AgeEligibility(dateOfBirth);
+
+  if (!ageAssessment.eligible) {
+    return jsonNoStore(
+      {
+        error:
+          ageAssessment.reason === "under_minimum_age"
+            ? "Agoré accounts are available from age 16."
+            : "Enter a valid date of birth.",
+      },
+      ageAssessment.reason === "under_minimum_age" ? 403 : 400,
+    );
+  }
+
+  if (!isValidCountryCode(countryCode)) {
+    return jsonNoStore(
+      { error: "Enter a valid two-letter country code." },
+      400,
+    );
+  }
 
   if (mode === "email" && !email) {
     return jsonNoStore(
@@ -79,7 +105,12 @@ export async function POST(request: Request) {
   }
 
   try {
-    const token = createLegalConsentToken(mode, email);
+    const token = createLegalConsentToken(
+      mode,
+      email,
+      dateOfBirth,
+      countryCode,
+    );
     const response = jsonNoStore({ token });
 
     if (mode === "oauth") {

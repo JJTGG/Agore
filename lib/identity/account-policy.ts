@@ -7,6 +7,45 @@ export const V1_ACCOUNT_TYPES = [
 export type V1AccountType = (typeof V1_ACCOUNT_TYPES)[number];
 export type AgeCohort = "teen" | "adult";
 
+export function isValidCountryCode(value: string) {
+  if (!/^[A-Z]{2}$/.test(value)) {
+    return false;
+  }
+
+  const regionName = new Intl.DisplayNames(["en"], {
+    type: "region",
+  }).of(value);
+
+  return Boolean(regionName && regionName !== value);
+}
+
+export function resolveAgeCohort(
+  record: {
+    cohort: AgeCohort;
+    transition_date: string | null;
+  } | null | undefined,
+  today = new Date(),
+): AgeCohort | null {
+  if (!record || (record.cohort !== "teen" && record.cohort !== "adult")) {
+    return null;
+  }
+
+  if (record.cohort === "adult") {
+    return "adult";
+  }
+
+  if (
+    typeof record.transition_date !== "string" ||
+    !/^\\d{4}-\\d{2}-\\d{2}$/.test(record.transition_date)
+  ) {
+    return null;
+  }
+
+  return today.toISOString().slice(0, 10) >= record.transition_date
+    ? "adult"
+    : "teen";
+}
+
 export type AgeAssessment =
   | {
       eligible: false;

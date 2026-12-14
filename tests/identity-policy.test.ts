@@ -4,6 +4,8 @@ import { test } from "node:test";
 import {
   assessV1AgeEligibility,
   canAdministerOrganization,
+  isValidCountryCode,
+  resolveAgeCohort,
   canCreateV1AccountType,
   TEEN_FEATURE_ACCESS,
   V1_ACCOUNT_TYPES,
@@ -83,4 +85,35 @@ test("keeps teen financial, paid, and LIVE capabilities disabled", () => {
   assert.equal(TEEN_FEATURE_ACCESS.paidSubscriptions, false);
   assert.equal(TEEN_FEATURE_ACCESS.paidStickers, false);
   assert.equal(TEEN_FEATURE_ACCESS.liveHosting, false);
+});
+
+test("validates ISO-style country codes and rejects malformed values", () => {
+  assert.equal(isValidCountryCode("NG"), true);
+  assert.equal(isValidCountryCode("US"), true);
+  assert.equal(isValidCountryCode("NGA"), false);
+  assert.equal(isValidCountryCode("1G"), false);
+});
+
+test("automatically transitions a protected teen record to adult at 18", () => {
+  assert.equal(
+    resolveAgeCohort(
+      { cohort: "teen", transition_date: "2026-12-14" },
+      today,
+    ),
+    "adult",
+  );
+  assert.equal(
+    resolveAgeCohort(
+      { cohort: "teen", transition_date: "2026-12-15" },
+      today,
+    ),
+    "teen",
+  );
+  assert.equal(
+    resolveAgeCohort(
+      { cohort: "teen", transition_date: null },
+      today,
+    ),
+    null,
+  );
 });
