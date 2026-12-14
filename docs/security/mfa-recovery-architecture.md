@@ -1,0 +1,189 @@
+# MFA Recovery Architecture
+
+**Status:** Design baseline for implementation; not production-ready and not an authorization to deploy migrations.
+**Scope:** First-party recovery for users who have lost access to every verified TOTP authenticator.
+**Current state:** Agoré supports Supabase Auth TOTP and AAL2 enforcement. It does not yet issue or consume recovery codes.
+
+## 1. Security objectives
+
+1. Let a legitimate account holder regain a controlled path to enroll a replacement authenticator.
+2. Never let a recovery code satisfy MFA, create an AAL2 session, or authorize privileged operations.
+3. Make every recovery code single-use under concurrent requests.
+4. Bind recovery progress to the authenticated user, a short-lived server-side recovery grant, and a narrowly scoped purpose.
+5. Fail closed when recovery state, rate limiting, database access, or security-event recording cannot be verified.
+6. Avoid account enumeration and avoid exposing whether an account has recovery codes configured.
+
+## 2. Explicit non-goals
+
+- Recovery codes are not a second-factor substitute for normal sign-in.
+- Recovery codes do not authorize admin, Founder, or Support actions.
+- Support staff do not manually unenroll factors or bypass AAL2 through this flow.
+- Email possession alone does not prove possession of a recovery code.
+- This design does not claim to revoke already-issued access-token JWTs immediately.
+
+## 3. Proposed lifecycle
+
+### A. Enrollment and issuance
+
+1. Require an authenticated session at AAL2, with at least one verified TOTP factor.
+2. Require a fresh TOTP challenge immediately before issuing or rotating codes.
+3. Generate 10 independent, cryptographically random codes. Each code must contain at least 128 bits of entropy before encoding; use an unambiguous alphabet and a versioned format.
+4. Display the complete set once. Do not return plaintext codes again from any API or database.
+5. Persist only keyed HMAC digests, using a dedicated server-side secret held outside the database. Include a key-version identifier to support controlled secret rotation.
+6. Issuing a new set atomically revokes all unused codes from the prior set.
+7. Require explicit acknowledgement that codes have been saved securely before leaving the one-time display. Do not treat acknowledgement as proof of durable storage.
+
+### B. Recovery initiation
+
+1. User authenticates through the ordinary Supabase Auth sign-in flow. Recovery codes are not accepted as a password or as a direct sign-in credential.
+2. User enters one recovery code from an authenticated AAL1 session that cannot reach privileged operations.
+3. Server validates the session identity, code format, active code-set version, and rate-limit decision.
+4. A database transaction atomically consumes the matching unused code and creates a short-lived recovery grant bound to that user and the current authenticated session.
+5. The grant is opaque, high entropy, stored only as a digest, expires quickly, and is single-purpose. It is not an access token and must never be placed in URL query parameters, local storage, or user metadata.
+6. Return a generic failure for invalid, expired, revoked, or already-consumed codes. Do not reveal account recovery configuration.
+
+### C. Replacement authenticator enrollment
+
+1. The recovery grant authorizes only the replacement-authenticator enrollment workflow.
+2. It does not change Supabase assurance level and does not exempt privileged APIs from their normal AAL2 checks.
+3. Permit only the minimum application routes needed to display enrollment, verify the new TOTP factor, and complete recovery.
+4. Require a newly enrolled TOTP factor to be verified by a fresh challenge.
+5. Confirm through Supabase Auth that the session has reached AAL2 and that at least one verified TOTP factor exists.
+6. Only then mark the recovery grant completed and invalidate any remaining grants for the same recovery operation.
+7. If enrollment fails or the grant expires, the user must begin again with another unused recovery code. A consumed code is never restored.
+
+### D. Rotation and revocation
+
+- Rotation requires AAL2 plus fresh TOTP verification.
+- Rotation invalidates every prior unused code atomically.
+- Password changes, account security events, suspected compromise, or an administrator-approved account recovery response may trigger revocation according to a separately specified policy.
+- Factor removal alone must not silently create a recovery grant.
+- Recovery-code status should expose only safe metadata such as whether a set exists and its creation/rotation time, never hashes or code material.
+
+## 4. Persistence and database boundary
+
+Use private, non-API-exposed tables, with RLS enabled and no direct grants to PUBLIC, anon, or authenticated roles.
+
+Proposed records:
+
+### Recovery code set
+- User ID.
+- Set/version identifier.
+- Created and rotated timestamps.
+- Revoked timestamp/reason.
+- HMAC key version.
+- State (active/revoked).
+
+### Recovery code
+- Code record ID.
+- User ID and set/version identifier.
+- HMAC digest.
+- Consumed timestamp.
+- Created timestamp.
+
+### Recovery grant
+- Grant ID.
+- User ID.
+- Digest of opaque grant secret.
+- Session binding digest or equivalent server-verifiable binding.
+- Purpose fixed to replacement TOTP enrollment.
+- Created, expiry, consumed/completed timestamps.
+- State.
+
+The database operation that validates and consumes a code and creates the grant must be one transaction. It must lock the active set/code row or use a conditional update whose affected-row count proves exactly one successful consumer. Two concurrent requests for the same code must not both succeed.
+
+Do not expose a generic SQL function that accepts arbitrary user IDs and returns recovery outcomes. The server must derive the actor from a verified Supabase session; privileged RPC execution must be restricted to the server role. Validate ownership and state again inside the transaction.
+
+## 5. Cryptography
+
+- Generate codes with a cryptographically secure random source; no timestamps, counters, UUIDs, or user-derived values.
+- Normalize only documented separators/case. Reject malformed input before database work.
+- Store HMAC-SHA-256 digests using a dedicated secret distinct from Supabase keys and other application secrets.
+- Compare digests in a constant-time manner where comparison occurs in application code. Prefer database equality lookup on a keyed digest when the RPC performs the match.
+- Keep the HMAC secret out of client bundles, logs, database rows, and source control.
+- Document secret provisioning, backup, rotation, and incident response before enabling issuance.
+- Never log plaintext recovery codes, submitted codes, authenticator seeds, QR payloads, grant secrets, or session tokens.
+
+## 6. Rate limiting and abuse controls
+
+The existing `lib/security/rate-limit.ts` calls `agore_rate_limit`, but no migration in the current repository defines that function. Existing middleware rate limiting is authenticated-user scoped and explicitly excludes `/api/auth`. It is therefore not a valid foundation for unauthenticated recovery protection without further work.
+
+Before recovery implementation, establish a reproducible rate-limiting mechanism with:
+- Limits by authenticated user and recovery action.
+- Limits by a privacy-preserving identifier derived from the submitted code or grant.
+- Network-level abuse controls using only a hosting-provider-verified client address; never trust arbitrary client-supplied forwarding headers.
+- Separate limits for issuance, verification failures, and grant completion.
+- Atomic counters or a provider with documented concurrency semantics.
+- Defined expiry, cleanup, observability, and fail-closed behavior.
+- Generic responses and bounded request bodies.
+
+Do not rely on client-side throttling, in-memory serverless counters, or the undocumented RPC.
+
+The specific network-level provider and its trusted-IP contract remain an implementation decision. No provider is assumed by this design.
+
+## 7. Session and authorization isolation
+
+- A recovery grant is an application capability, not an authentication assurance level.
+- Store grant secrets only in a Secure, HttpOnly, SameSite cookie (or an equivalently protected server-side session mechanism), never in JavaScript-readable storage.
+- Bind the grant to the Supabase user ID and the current session identity; reject use from a different user or session.
+- Use a narrow allowlist for recovery pages and endpoints. All other application and API access remains subject to existing MFA enforcement.
+- Every privileged route continues to require a verified TOTP factor and AAL2 independently.
+- The global proxy must not broadly exempt the recovery user or the entire auth namespace from MFA. Any exception must be path-specific and backed by server-side grant validation.
+- Completion requires a fresh Supabase assurance check; a client claim that enrollment succeeded is insufficient.
+
+## 8. Security event recording
+
+The current `private.agore_events` ledger is a trigger-driven product activity ledger. It has no dedicated account-security event contract. Do not insert recovery events by pretending they are ordinary product events or administrative audit actions.
+
+Design a separate restricted security-event ledger for events such as:
+- Recovery codes issued, rotated, and revoked.
+- Recovery attempts accepted or rejected (without recording submitted code material).
+- Recovery grants created, expired, completed, or rejected.
+- Authenticator enrollment completed after recovery.
+- Rate-limit decisions and system failures.
+
+Record actor/user ID when known, event type, timestamp, correlation ID, outcome, and minimal non-secret metadata. Keep event payloads free of codes, secrets, IP addresses unless an approved retention/privacy policy requires them, and authentication tokens. Restrict reads and writes to server-side roles. Define retention and access auditing before production use.
+
+Security-event recording failure must not permit a recovery action to bypass its security controls. The transaction boundary and whether event insertion is mandatory/atomic must be finalized in the implementation specification.
+
+## 9. Notifications
+
+After successful recovery and after code-set rotation, send a security notification through a verified account channel. Notification failure must be observable and retriable without replaying a consumed recovery code. Do not include recovery codes or grant secrets in notifications.
+
+The notification provider, delivery guarantees, and retry/dead-letter behavior remain open decisions.
+
+## 10. Required regression and abuse tests
+
+- Only an authenticated user with the correct account can consume their own code.
+- Wrong, malformed, expired, revoked, and previously consumed codes fail generically.
+- A code succeeds exactly once under concurrent requests.
+- A grant cannot be replayed, transferred to another user, transferred to another session, or used after expiry.
+- A grant cannot access ordinary application routes or privileged APIs.
+- Recovery does not produce AAL2.
+- A privileged API rejects AAL1 even when a valid recovery grant exists.
+- Replacement TOTP enrollment must be verified before grant completion.
+- Failed enrollment does not restore the consumed code.
+- Rotation invalidates all old unused codes atomically.
+- Rate-limit backend failure denies recovery actions.
+- Request size, malformed input, repeated attempts, and account-enumeration behavior are tested.
+- No secret-bearing values appear in logs, responses, telemetry, or database-readable API surfaces.
+- Database grants, RLS, function search paths, and service-role boundaries are tested in PostgreSQL CI.
+
+## 11. Release gates and unresolved implementation decisions
+
+Do not implement or enable recovery until all of the following are settled and tested:
+
+1. Reproducible rate-limit implementation and trusted network identity contract.
+2. Server secret provisioning and HMAC key rotation/backup procedure.
+3. Exact Supabase Auth behavior for enrolling a replacement TOTP factor from an AAL1 session, and how the application constrains that session during recovery.
+4. Recovery-grant cookie/session binding and proxy route allowlist.
+5. Database schema, RPC ownership, grants, locking, and atomic event behavior.
+6. Security-event retention, access, and notification policy.
+7. Recovery-code count, printable format, and user-facing storage guidance.
+8. Abuse limits and operational response thresholds.
+
+The repository's preview deployment shares the production Supabase project. Do not test recovery writes, apply migrations, or exercise synthetic recovery flows against that preview. Use disposable local/CI PostgreSQL and an isolated Supabase project for Auth integration testing.
+
+## 12. Acceptance rule
+
+MFA recovery is complete only when the entire lifecycle is implemented, automated abuse tests pass, the database privilege model is verified, notification and operational controls are evidenced, and privileged authorization demonstrably remains AAL2-only. A design document, green TypeScript build, or successful happy-path test alone does not satisfy this gate.
