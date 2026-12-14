@@ -408,6 +408,29 @@ function GroupCard({ group }: { group: Group }) {
   );
 }
 
+function LoadMoreButton({
+  label,
+  loading,
+  onClick,
+}: {
+  label: "people" | "posts";
+  loading: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <div className="mt-4 flex justify-center">
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={loading}
+        className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        {loading ? "Loading…" : `Load more ${label}`}
+      </button>
+    </div>
+  );
+}
+
 export default function ExplorePage() {
   const router = useRouter();
   const requestSequence = useRef(0);
@@ -976,7 +999,7 @@ export default function ExplorePage() {
                       </div>
 
                       {renderPeopleCards(visiblePeople)}
-                {peopleHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("people")} disabled={loadingMorePeople} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePeople ? "Loading…" : "Load more people"}</button></div>) : null}
+                {peopleHasMore ? (<LoadMoreButton label="people" loading={loadingMorePeople} onClick={() => void loadMore("people")} />) : null}
                     </section>
                   ) : null}
 
@@ -993,7 +1016,7 @@ export default function ExplorePage() {
                       </div>
 
                       {renderPostList(visiblePosts)}
-                {postsHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("posts")} disabled={loadingMorePosts} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePosts ? "Loading…" : "Load more posts"}</button></div>) : null}
+                {postsHasMore ? (<LoadMoreButton label="posts" loading={loadingMorePosts} onClick={() => void loadMore("posts")} />) : null}
                     </section>
                   ) : null}
 
@@ -1027,7 +1050,7 @@ export default function ExplorePage() {
                 </div>
 
                 {people.length > 0 ? (
-                  <>{renderPeopleCards(people)}{peopleHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("people")} disabled={loadingMorePeople} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePeople ? "Loading…" : "Load more people"}</button></div>) : null}</>
+                  <>{renderPeopleCards(people)}{peopleHasMore ? (<LoadMoreButton label="people" loading={loadingMorePeople} onClick={() => void loadMore("people")} />) : null}</>
                 ) : (
                   <p className="rounded-2xl border border-[var(--border)] p-5 text-sm leading-6 text-[var(--muted)]">
                     No new people to recommend right now. Try searching by name or username.
@@ -1047,7 +1070,7 @@ export default function ExplorePage() {
                 </div>
 
                 {posts.length > 0 ? (
-                  <>{renderPostList(posts)}{postsHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("posts")} disabled={loadingMorePosts} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePosts ? "Loading…" : "Load more posts"}</button></div>) : null}</>
+                  <>{renderPostList(posts)}{postsHasMore ? (<LoadMoreButton label="posts" loading={loadingMorePosts} onClick={() => void loadMore("posts")} />) : null}</>
                 ) : (
                   <p className="mx-4 rounded-2xl border border-[var(--border)] p-5 text-sm leading-6 text-[var(--muted)] sm:mx-0">
                     No recent posts from new voices are available yet.
@@ -1078,7 +1101,7 @@ export default function ExplorePage() {
                   </div>
 
                   {posts.length > 0 ? (
-                    <>{renderPostList(posts)}{postsHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("posts")} disabled={loadingMorePosts} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePosts ? "Loading…" : "Load more posts"}</button></div>) : null}</>
+                    <>{renderPostList(posts)}{postsHasMore ? (<LoadMoreButton label="posts" loading={loadingMorePosts} onClick={() => void loadMore("posts")} />) : null}</>
                   ) : (
                     <p className="mx-4 rounded-2xl border border-[var(--border)] p-5 text-sm leading-6 text-[var(--muted)] sm:mx-0">
                       No recent posts from new voices are available yet.
@@ -1108,7 +1131,7 @@ export default function ExplorePage() {
                   </div>
 
                   {people.length > 0 ? (
-                    <>{renderPeopleCards(people.slice(0, 6), true)}{peopleHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("people")} disabled={loadingMorePeople} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePeople ? "Loading…" : "Load more people"}</button></div>) : null}</>
+                    {renderPeopleCards(people.slice(0, 6), true)}
                   ) : (
                     <p className="rounded-2xl border border-[var(--border)] p-4 text-sm leading-6 text-[var(--muted)]">
                       No new people to recommend right now. Try searching for a name or username.
