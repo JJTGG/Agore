@@ -3,6 +3,10 @@ import { z } from "zod";
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import {
+  escapeLikePattern,
+  postgrestLikePattern,
+} from "@/lib/search/postgrest-like";
 
 const searchSchema = z.object({
   q: z.string().trim().min(2).max(50).optional(),
@@ -53,10 +57,6 @@ type Group = {
   created_at: string;
   updated_at: string;
 };
-
-function escapeSearchTerm(value: string) {
-  return value.replace(/[%_]/g, "\\$&");
-}
 
 async function getAuthenticatedUser() {
   const supabase = await createClient();
@@ -178,7 +178,7 @@ export async function GET(request: Request) {
 
   const searchTerm = isDiscovery
     ? null
-    : escapeSearchTerm(queryText);
+    : escapeLikePattern(queryText);
 
   const admin = createAdminClient();
 
@@ -277,7 +277,7 @@ export async function GET(request: Request) {
 
   if (searchTerm) {
     peopleQuery = peopleQuery.or(
-      `username.ilike.${searchTerm}%,display_name.ilike.%${searchTerm}%`,
+      `username.ilike.${postgrestLikePattern(queryText, "prefix")},display_name.ilike.${postgrestLikePattern(queryText)}`,
     );
   }
 
@@ -404,7 +404,7 @@ export async function GET(request: Request) {
         .eq("type", "group")
         .in("id", groupConversationIds)
         .or(
-          `name.ilike.%${searchTerm}%,description.ilike.%${searchTerm}%`,
+          `name.ilike.${postgrestLikePattern(queryText)},description.ilike.${postgrestLikePattern(queryText)}`,
         )
         .order("updated_at", {
           ascending: false,
