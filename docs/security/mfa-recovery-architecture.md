@@ -121,6 +121,8 @@ Before recovery implementation, establish a reproducible rate-limiting mechanism
 
 Do not rely on client-side throttling, in-memory serverless counters, or the live-but-untracked RPC as the sole recovery control. Reconcile its provenance separately without changing production as part of this work.
 
+The current deployment target is Vercel. Its request-header documentation states that Vercel overwrites `x-forwarded-for` at ingress and exposes `x-vercel-forwarded-for` as the corresponding client-IP header. This is a viable candidate for an application-level network key only when the request reaches Vercel through the expected trusted ingress path; never accept a client-supplied forwarding chain or assume the same trust boundary in local development or behind another proxy. Vercel WAF rate limiting is another candidate edge layer: it is available across plans, but metered at a published regional rate of $0.50 per million allowed requests. Hobby and Pro counting keys are IP and JA4 digest; arbitrary header keys are Enterprise-only. Treat WAF limiting as defense in depth, not a replacement for per-user and per-code/grant controls. References: [Vercel request headers](https://vercel.com/docs/headers/request-headers) and [Vercel WAF rate limiting](https://vercel.com/docs/vercel-firewall/vercel-waf/rate-limiting).
+
 The specific network-level provider and its trusted-IP contract remain an implementation decision. No provider is assumed by this design.
 
 ## 7. Session and authorization isolation
