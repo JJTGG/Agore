@@ -184,7 +184,7 @@ export default function MfaSection() {
       setEnrollmentCode("");
       await loadFactors();
       setSuccess(
-        "Two-factor authentication is enabled. Other active sessions were signed out by the authentication provider.",
+        "Two-factor authentication is enabled. New sign-ins will require an authenticator code when the session requires AAL2.",
       );
     } catch (caughtError) {
       setError(

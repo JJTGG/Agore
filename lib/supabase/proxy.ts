@@ -1,5 +1,6 @@
 
 import { createServerClient } from "@supabase/ssr";
+import { requiresMfaChallenge } from "@/lib/identity/account-policy";
 import {
   NextResponse,
   type NextRequest,
@@ -98,6 +99,75 @@ export async function updateSession(
   const isAuthApiRequest =
     pathname === "/api/auth" ||
     pathname.startsWith("/api/auth/");
+
+  /*
+   * Enforce the provider's AAL2 requirement at the server boundary.
+   * Client-side redirects are UX only; API and page requests must not
+   * continue with an AAL1 session when a verified factor is required.
+   * The verification page itself is the only authenticated page exempted.
+   */
+  if (
+    userId &&
+    !isAuthApiRequest &&
+    pathname !== "/auth/mfa"
+  ) {
+    const {
+      data: assurance,
+      error: assuranceError,
+    } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+
+    if (assuranceError) {
+      console.error(
+        "Unable to verify Agore MFA assurance level:",
+        assuranceError,
+      );
+
+      if (isApiRequest) {
+        return NextResponse.json(
+          {
+            error: "Account security could not be verified. Please try again.",
+            code: "MFA_ASSURANCE_UNAVAILABLE",
+          },
+          { status: 503, headers: { "cache-control": "no-store" } },
+        );
+      }
+
+      const verificationUrl = request.nextUrl.clone();
+      verificationUrl.pathname = "/auth/mfa";
+      verificationUrl.search = "";
+      const verificationResponse = NextResponse.redirect(verificationUrl);
+      response.cookies.getAll().forEach((cookie) => {
+        verificationResponse.cookies.set(cookie);
+      });
+      return verificationResponse;
+    }
+
+    if (
+      requiresMfaChallenge(
+        assurance.currentLevel,
+        assurance.nextLevel,
+      )
+    ) {
+      if (isApiRequest) {
+        return NextResponse.json(
+          {
+            error: "Complete authenticator verification before continuing.",
+            code: "MFA_REQUIRED",
+          },
+          { status: 403, headers: { "cache-control": "no-store" } },
+        );
+      }
+
+      const verificationUrl = request.nextUrl.clone();
+      verificationUrl.pathname = "/auth/mfa";
+      verificationUrl.search = "";
+      const verificationResponse = NextResponse.redirect(verificationUrl);
+      response.cookies.getAll().forEach((cookie) => {
+        verificationResponse.cookies.set(cookie);
+      });
+      return verificationResponse;
+    }
+  }
 
   /*
    * Restrict API access for accounts that are not active.
