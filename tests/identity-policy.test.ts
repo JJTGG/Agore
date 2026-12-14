@@ -8,6 +8,7 @@ import {
   resolveAgeCohort,
   resolveAgeCohortFromAppMetadata,
   requiresMfaChallenge,
+  hasVerifiedTotpFactor,
   getSafeAuthReturnPath,
   canCreateV1AccountType,
   TEEN_FEATURE_ACCESS,
@@ -215,4 +216,20 @@ test("restricts post-MFA return paths to known internal destinations", () => {
   assert.equal(getSafeAuthReturnPath("//attacker.example"), "/home");
   assert.equal(getSafeAuthReturnPath("/admin"), "/home");
   assert.equal(getSafeAuthReturnPath(null), "/home");
+});
+
+test("requires at least one verified TOTP factor for privileged access", () => {
+  assert.equal(hasVerifiedTotpFactor(null), false);
+  assert.equal(hasVerifiedTotpFactor([]), false);
+  assert.equal(
+    hasVerifiedTotpFactor([{ status: "unverified" }]),
+    false,
+  );
+  assert.equal(
+    hasVerifiedTotpFactor([
+      { status: "unverified" },
+      { status: "verified" },
+    ]),
+    true,
+  );
 });
