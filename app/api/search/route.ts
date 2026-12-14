@@ -269,6 +269,9 @@ export async function GET(request: Request) {
         ascending: !isDiscovery,
       },
     )
+    // A unique secondary key keeps equal primary sort values deterministic
+    // across offset-paginated requests.
+    .order("id", { ascending: !isDiscovery })
     .range(peopleOffset, peopleOffset + limit);
 
   peopleQuery = excludeIds(
@@ -328,6 +331,8 @@ export async function GET(request: Request) {
     .order("created_at", {
       ascending: false,
     })
+    // created_at is not unique; id provides a stable tie-breaker.
+    .order("id", { ascending: false })
     .range(postsOffset, postsOffset + limit);
 
   postsQuery = excludeIds(
