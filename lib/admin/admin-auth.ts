@@ -105,6 +105,58 @@ export async function requireAdminAccess(
     };
   }
 
+  let admin: AdminClient;
+
+  try {
+    admin = createAdminClient();
+  } catch (error) {
+    console.error(
+      "Unable to initialize Agore admin authorization:",
+      error,
+    );
+
+    return {
+      ok: false,
+      response: privateJson(
+        { error: "Admin authorization is unavailable." },
+        503,
+      ),
+    };
+  }
+
+  const { data: roleData, error: roleError } =
+    await admin.rpc("agore_get_admin_role", {
+      candidate_user_id: user.id,
+    });
+
+  if (roleError) {
+    console.error(
+      "Failed to verify Agore administrative access:",
+      roleError,
+    );
+
+    return {
+      ok: false,
+      response: privateJson(
+        { error: "Unable to verify administrative access." },
+        503,
+      ),
+    };
+  }
+
+  if (
+    !isAdminRole(roleData) ||
+    !rolesByCapability[capability].includes(roleData)
+  ) {
+    return {
+      ok: false,
+      response: privateJson(
+        { error: "Administrative access required." },
+        403,
+      ),
+    };
+  }
+
   const {
     data: factorsData,
     error: factorsError,
@@ -172,58 +224,6 @@ export async function requireAdminAccess(
           error: "Complete authenticator verification before accessing administration.",
           code: "ADMIN_MFA_REQUIRED",
         },
-        403,
-      ),
-    };
-  }
-
-  let admin: AdminClient;
-
-  try {
-    admin = createAdminClient();
-  } catch (error) {
-    console.error(
-      "Unable to initialize Agore admin authorization:",
-      error,
-    );
-
-    return {
-      ok: false,
-      response: privateJson(
-        { error: "Admin authorization is unavailable." },
-        503,
-      ),
-    };
-  }
-
-  const { data: roleData, error: roleError } =
-    await admin.rpc("agore_get_admin_role", {
-      candidate_user_id: user.id,
-    });
-
-  if (roleError) {
-    console.error(
-      "Failed to verify Agore administrative access:",
-      roleError,
-    );
-
-    return {
-      ok: false,
-      response: privateJson(
-        { error: "Unable to verify administrative access." },
-        503,
-      ),
-    };
-  }
-
-  if (
-    !isAdminRole(roleData) ||
-    !rolesByCapability[capability].includes(roleData)
-  ) {
-    return {
-      ok: false,
-      response: privateJson(
-        { error: "Administrative access required." },
         403,
       ),
     };
