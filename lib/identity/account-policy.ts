@@ -14,6 +14,12 @@ export function requiresMfaChallenge(
   return nextLevel === "aal2" && currentLevel !== "aal2";
 }
 
+export function hasVerifiedTotpFactor(
+  factors: readonly { status?: string }[] | null | undefined,
+) {
+  return Boolean(factors?.some((factor) => factor.status === "verified"));
+}
+
 const SAFE_AUTH_RETURN_PATHS = new Set([
   "/home",
   "/auth/update-password",
