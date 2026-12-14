@@ -92,7 +92,26 @@ For a database or media incident:
 
 A forward corrective migration is preferred for schema defects when it can safely repair the state. Data restoration is a separate operation and requires a verified recovery source.
 
-## 7. Release-readiness exit checklist
+## 7. Authentication, privileged access, and account recovery
+
+**Authentication recovery status: INCOMPLETE.**
+
+- Supabase Auth TOTP is the currently implemented second-factor method. Agoré does not yet issue or validate its own MFA recovery codes.
+- Administrative, Founder tools, and Support staff server-side authorization require at least one verified TOTP factor and an AAL2 session. The global request proxy also enforces AAL2 for accounts with a verified factor; route-level checks are retained as defense in depth.
+- Password recovery preserves the intended internal destination through MFA verification. Return destinations are restricted to approved internal paths.
+- After a password update, Agoré attempts to revoke other sessions while retaining the current session. Revocation applies to refresh tokens; already-issued access-token JWTs can remain valid until their configured expiry.
+- Removing a verified factor requires a fresh TOTP challenge. Removing the last verified factor disables authenticator-based sign-in verification and blocks privileged access until another factor is enrolled.
+
+**Outstanding account-recovery controls:**
+
+1. No first-party recovery-code issuance, one-time consumption, or regeneration flow exists.
+2. No in-product recovery process exists for a user who loses every enrolled authenticator.
+3. A second authenticator can be enrolled as a user-managed backup, but this is not equivalent to a recovery-code or account-recovery system.
+4. The support process for identity verification and MFA reset has not been implemented or approved. Support staff must not bypass MFA or manually change authentication factors without a separately designed, audited recovery process.
+
+Do not describe MFA recovery as complete. Treat loss of all enrolled factors as an unresolved account-recovery risk and a release-readiness blocker for privileged accounts.
+
+## 8. Release-readiness exit checklist
 
 - [ ] Beta preview URL is verified and access is appropriately controlled.
 - [ ] Shared production Supabase connection is clearly documented and treated as production-impacting.
