@@ -16,7 +16,7 @@ const MAX_REQUEST_BODY_BYTES = 2048;
 const requestSchema = z.object({
   mode: z.enum(["email", "oauth"]),
   email: z.string().trim().email().max(320).optional(),
-  dateOfBirth: z.string().regex(/^\\d{4}-\\d{2}-\\d{2}$/),
+  dateOfBirth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   countryCode: z.string().trim().regex(/^[A-Za-z]{2}$/).transform((value) => value.toUpperCase()),
   ageConfirmed: z.literal(true),
   legalAccepted: z.literal(true),

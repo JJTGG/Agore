@@ -183,7 +183,7 @@ export function verifyLegalConsentToken(
         claims.ageAssuranceMethod !== "self_attestation" ||
         (claims.ageTransitionDate !== null &&
           (typeof claims.ageTransitionDate !== "string" ||
-            !/^\\d{4}-\\d{2}-\\d{2}$/.test(claims.ageTransitionDate))) ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(claims.ageTransitionDate))) ||
         (claims.ageCohort === "adult" && claims.ageTransitionDate !== null) ||
         (claims.ageCohort === "teen" && claims.ageTransitionDate === null)
       )

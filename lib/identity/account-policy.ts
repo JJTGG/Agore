@@ -16,7 +16,13 @@ export function isValidCountryCode(value: string) {
     type: "region",
   }).of(value);
 
-  return Boolean(regionName && regionName !== value);
+  return Boolean(
+    regionName &&
+      regionName !== value &&
+      regionName !== "Unknown Region" &&
+      value !== "EU" &&
+      value !== "UN"
+  );
 }
 
 export function resolveAgeCohort(
@@ -36,7 +42,7 @@ export function resolveAgeCohort(
 
   if (
     typeof record.transition_date !== "string" ||
-    !/^\\d{4}-\\d{2}-\\d{2}$/.test(record.transition_date)
+    !/^\d{4}-\d{2}-\d{2}$/.test(record.transition_date)
   ) {
     return null;
   }
