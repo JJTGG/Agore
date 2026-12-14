@@ -165,16 +165,16 @@ VALUES
 INSERT INTO public.profiles (id, username, display_name)
 VALUES ('00000000-0000-0000-0000-000000000003', 'member-three', 'Member Three');
 
-INSERT INTO public.conversation_members (conversation_id, user_id, role)
-VALUES
-  ('10000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000002', 'member');
-
 INSERT INTO public.conversations (id, type)
 VALUES
   ('10000000-0000-0000-0000-000000000001', 'group'),
   ('10000000-0000-0000-0000-000000000002', 'group'),
   ('10000000-0000-0000-0000-000000000003', 'direct'),
   ('10000000-0000-0000-0000-000000000004', 'group');
+
+INSERT INTO public.conversation_members (conversation_id, user_id, role)
+VALUES
+  ('10000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000002', 'member');
 
 INSERT INTO public.conversation_members (conversation_id, user_id, role)
 VALUES
