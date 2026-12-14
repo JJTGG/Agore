@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { createClient } from "@/lib/supabase/browser";
+import MfaSection from "@/app/settings/sections/mfa-section";
 
 type LoginSecuritySectionProps = {
   accountEmail: string | null;
@@ -160,6 +161,8 @@ export default function LoginSecuritySection({
           </button>
         </div>
       </div>
+
+      <MfaSection />
 
       {success ? (
         <div
