@@ -45,6 +45,23 @@ test("rejects malformed, impossible, and future dates of birth", () => {
   );
 });
 
+test("rejects impossible protected age-transition dates", () => {
+  assert.equal(
+    resolveAgeCohort(
+      { cohort: "teen", transition_date: "2026-02-30" },
+      today,
+    ),
+    null,
+  );
+  assert.equal(
+    resolveAgeCohort(
+      { cohort: "teen", transition_date: "2026-13-01" },
+      today,
+    ),
+    null,
+  );
+});
+
 test("calculates the adult transition date for teen accounts without retaining DOB", () => {
   const result = assessV1AgeEligibility("2010-12-13", today);
 
