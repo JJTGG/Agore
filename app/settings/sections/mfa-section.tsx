@@ -524,7 +524,7 @@ export default function MfaSection() {
           {verifiedFactors.length === 1 &&
           verifiedFactors[0]?.id === removal.factorId ? (
             <p className="mt-3 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-sm leading-6 text-[var(--danger)]">
-              This is your last verified authenticator. Removing it disables authenticator-based sign-in verification for this account. Features that require AAL2 may become unavailable until you enroll another factor.
+              This is your last verified authenticator. Removing it does not sign you out, but any admin or support operations protected by Agoré's MFA policy will be unavailable until you enroll a new verified authenticator and complete MFA again.
             </p>
           ) : null}
           <input
@@ -585,7 +585,7 @@ export default function MfaSection() {
       ) : null}
 
       <p className="mt-5 text-xs leading-5 text-[var(--muted)]">
-        Agoré uses Supabase Auth for TOTP verification. Recovery codes are not provided by this authentication flow; consider enrolling a second authenticator factor as a backup. Removing a verified factor requires a fresh authenticator code.
+        Agoré uses Supabase Auth for TOTP verification. Recovery codes are not currently available; consider enrolling a second authenticator factor as a backup. Removing a verified factor requires a fresh authenticator code. Privileged admin and support APIs independently require a verified TOTP factor and AAL2, so those operations fail closed if the last verified factor is removed.
       </p>
     </section>
   );
