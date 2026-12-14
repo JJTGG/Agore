@@ -73,6 +73,7 @@ BEGIN
     ]
   );
   group_id := (result->'conversation'->>'id')::uuid;
+  RESET ROLE;
 
   IF (SELECT count(*) FROM public.conversation_members WHERE conversation_id = group_id) <> 3 THEN
     RAISE EXCEPTION 'group creation did not create all memberships';
@@ -145,7 +146,6 @@ BEGIN
     RAISE EXCEPTION 'failed group creation left partial conversation rows';
   END IF;
 
-  RESET ROLE;
 END;
 $checks$;
 
