@@ -136,7 +136,7 @@ export default function UpdatePasswordPage() {
         );
       } else {
         setSuccess(
-          "Your password has been updated. Other active sessions have been invalidated; this session remains signed in.",
+          "Your password has been updated. Refresh tokens for other sessions have been revoked; their existing access tokens may remain valid until they expire. This session remains signed in.",
         );
       }
     } catch (caughtError) {
