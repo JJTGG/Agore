@@ -76,6 +76,7 @@ type AuditEvent = {
 
 type Payload = {
   error?: string;
+  code?: string;
   message?: string;
   staff?: StaffMember[];
   candidates?: Account[];
@@ -190,6 +191,7 @@ export default function FounderToolsPage() {
   const [view, setView] = useState<View>("staff");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [mfaEnrollmentRequired, setMfaEnrollmentRequired] = useState(false);
   const [notice, setNotice] = useState("");
   const [busyId, setBusyId] = useState("");
 
@@ -211,6 +213,7 @@ export default function FounderToolsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
+    setMfaEnrollmentRequired(false);
 
     try {
       const params = new URLSearchParams({ view });
@@ -237,7 +240,10 @@ export default function FounderToolsPage() {
       }
 
       if (response.status === 403) {
-        throw new Error("Founder access required.");
+        if (payload.code === "ADMIN_MFA_ENROLLMENT_REQUIRED") {
+          setMfaEnrollmentRequired(true);
+        }
+        throw new Error(payload.error ?? "Founder access required.");
       }
 
       if (!response.ok) {
@@ -557,7 +563,15 @@ export default function FounderToolsPage() {
               role="alert"
               className="rounded-2xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]"
             >
-              {error}
+              <p>{error}</p>
+              {mfaEnrollmentRequired ? (
+                <Link
+                  href="/settings"
+                  className="mt-2 inline-flex font-semibold underline"
+                >
+                  Open Login &amp; Security settings
+                </Link>
+              ) : null}
             </div>
           ) : null}
 
