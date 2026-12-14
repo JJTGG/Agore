@@ -1,5 +1,7 @@
 \set ON_ERROR_STOP on
 
+CREATE SCHEMA IF NOT EXISTS private;
+
 DO $roles$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
@@ -56,6 +58,7 @@ INSERT INTO public.profiles (id) VALUES
   ('00000000-0000-0000-0000-000000000004');
 
 \ir ../../supabase/migrations/20261214130000_create_groups_atomically.sql
+\ir ../../supabase/migrations/20261214170000_harden_group_add_block_checks.sql
 
 DO $checks$
 DECLARE
@@ -277,3 +280,59 @@ END;
 $group_settings_privileges$;
 
 \echo 'Atomic group settings regression tests passed'
+
+
+-- Group additions must recheck blocks inside the database transaction.
+UPDATE public.profiles
+SET account_status = 'active'
+WHERE id = '00000000-0000-0000-0000-000000000004';
+
+DO $blocked_group_add$
+DECLARE
+  group_id uuid;
+BEGIN
+  SELECT id INTO group_id
+  FROM public.conversations
+  WHERE type = 'group' AND name = 'Atomic group';
+
+  IF group_id IS NULL THEN
+    RAISE EXCEPTION 'atomic group fixture was not created';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  BEGIN
+    PERFORM public.agore_add_group_member(
+      group_id,
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000004'
+    );
+    RAISE EXCEPTION 'blocked group participant was added';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    IF SQLERRM NOT LIKE '%AGORE_GROUP_BLOCKED_MEMBER%' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+
+  IF EXISTS (
+    SELECT 1 FROM public.conversation_members
+    WHERE conversation_id = group_id
+      AND user_id = '00000000-0000-0000-0000-000000000004'
+      AND left_at IS NULL
+  ) THEN
+    RAISE EXCEPTION 'blocked user received a group membership';
+  END IF;
+END;
+$blocked_group_add$;
+
+\echo 'Atomic group-add block regression test passed'
+
+DO $group_add_privileges$
+BEGIN
+  IF has_function_privilege('anon', 'public.agore_add_group_member(uuid,uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.agore_add_group_member(uuid,uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'untrusted role can execute group member addition RPC';
+  END IF;
+  IF NOT has_function_privilege('service_role', 'public.agore_add_group_member(uuid,uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'service_role cannot execute group member addition RPC';
+  END IF;
+END;
+$group_add_privileges$;

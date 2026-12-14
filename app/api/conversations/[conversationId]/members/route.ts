@@ -485,6 +485,16 @@ export async function POST(
 
   if (addError) {
     if (addError.code === "42501") {
+      if (addError.message?.includes("AGORE_GROUP_BLOCKED_MEMBER")) {
+        return NextResponse.json(
+          {
+            error:
+              "You cannot add this user because an active block exists between them and a current group member.",
+          },
+          { status: 403 },
+        );
+      }
+
       return NextResponse.json(
         { error: "Only group admins can add members." },
         { status: 403 },
