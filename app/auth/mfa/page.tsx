@@ -10,7 +10,10 @@ import {
 } from "lucide-react";
 
 import { createClient } from "@/lib/supabase/browser";
-import { requiresMfaChallenge } from "@/lib/identity/account-policy";
+import {
+  getSafeAuthReturnPath,
+  requiresMfaChallenge,
+} from "@/lib/identity/account-policy";
 
 type TotpFactor = {
   id: string;
@@ -66,7 +69,7 @@ export default function MfaVerificationPage() {
             assurance.nextLevel,
           )
         ) {
-          router.replace("/home");
+          router.replace(getSafeAuthReturnPath(searchParams.get("next")));
           router.refresh();
           return;
         }
@@ -202,7 +205,7 @@ export default function MfaVerificationPage() {
         );
       }
 
-      router.replace("/home");
+      router.replace(getSafeAuthReturnPath(searchParams.get("next")));
       router.refresh();
     } catch (caughtError) {
       setError(
