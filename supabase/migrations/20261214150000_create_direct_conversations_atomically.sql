@@ -1,6 +1,35 @@
 -- Create or retrieve direct conversations and both memberships atomically.
 BEGIN;
 
+-- Shared transaction-scoped lock for all mutations involving the same
+-- unordered pair of accounts. Hash collisions only serialize unrelated pairs.
+CREATE OR REPLACE FUNCTION private.agore_lock_relationship_pair(
+  p_user_a uuid,
+  p_user_b uuid
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $function$
+BEGIN
+  IF p_user_a IS NULL OR p_user_b IS NULL OR p_user_a = p_user_b THEN
+    RAISE EXCEPTION 'AGORE_RELATIONSHIP_INVALID_PAIR' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(
+    hashtextextended(
+      LEAST(p_user_a::text, p_user_b::text) || ':' ||
+      GREATEST(p_user_a::text, p_user_b::text),
+      0
+    )
+  );
+END;
+$function$;
+
+REVOKE ALL ON FUNCTION private.agore_lock_relationship_pair(uuid, uuid)
+  FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.agore_create_direct_conversation(
   p_actor_id uuid,
   p_target_user_id uuid
@@ -22,6 +51,9 @@ BEGIN
   IF p_actor_id IS NULL OR p_target_user_id IS NULL OR p_actor_id = p_target_user_id THEN
     RAISE EXCEPTION 'AGORE_DM_INVALID_PARTICIPANTS' USING ERRCODE = '22023';
   END IF;
+
+  -- Serialize with block/follow mutations for this exact account pair.
+  PERFORM private.agore_lock_relationship_pair(p_actor_id, p_target_user_id);
 
   -- Lock profiles in a stable order so account-status changes cannot race
   -- the validation and creation transaction.

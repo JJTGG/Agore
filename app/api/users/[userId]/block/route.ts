@@ -37,52 +37,6 @@ async function getTargetUserId(context: RouteContext) {
   return userIdSchema.safeParse(userId);
 }
 
-async function verifyTargetUser(
-  targetUserId: string,
-  currentUserId: string,
-) {
-  if (targetUserId === currentUserId) {
-    return {
-      ok: false as const,
-      status: 400,
-      error: "You cannot block yourself.",
-    };
-  }
-
-  const admin = createAdminClient();
-
-  const { data: targetProfile, error } = await admin
-    .from("profiles")
-    .select("id, account_status")
-    .eq("id", targetUserId)
-    .maybeSingle();
-
-  if (error) {
-    console.error(
-      "Failed to verify Agore block target:",
-      error,
-    );
-
-    return {
-      ok: false as const,
-      status: 500,
-      error: "Unable to verify the user.",
-    };
-  }
-
-  if (!targetProfile || targetProfile.account_status !== "active") {
-    return {
-      ok: false as const,
-      status: 404,
-      error: "User not found.",
-    };
-  }
-
-  return {
-    ok: true as const,
-  };
-}
-
 export async function GET(_: Request, context: RouteContext) {
   const { supabase, user } = await getAuthenticatedUser();
 
@@ -135,92 +89,39 @@ export async function GET(_: Request, context: RouteContext) {
 }
 
 export async function POST(_: Request, context: RouteContext) {
-  const { supabase, user } = await getAuthenticatedUser();
+  const { user } = await getAuthenticatedUser();
 
   if (!user) {
-    return NextResponse.json(
-      { error: "Authentication required." },
-      { status: 401 },
-    );
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
 
   const parsedUserId = await getTargetUserId(context);
-
   if (!parsedUserId.success) {
-    return NextResponse.json(
-      { error: "Invalid user ID." },
-      { status: 400 },
-    );
-  }
-
-  const targetUserId = parsedUserId.data;
-
-  const targetCheck = await verifyTargetUser(
-    targetUserId,
-    user.id,
-  );
-
-  if (!targetCheck.ok) {
-    return NextResponse.json(
-      { error: targetCheck.error },
-      { status: targetCheck.status },
-    );
+    return NextResponse.json({ error: "Invalid user ID." }, { status: 400 });
   }
 
   const admin = createAdminClient();
+  const { data, error } = await admin.rpc("agore_block_user", {
+    p_actor_id: user.id,
+    p_target_user_id: parsedUserId.data,
+  });
 
-  const { data: block, error: blockError } = await admin
-    .from("blocks")
-    .upsert(
-      {
-        blocker_id: user.id,
-        blocked_id: targetUserId,
-      },
-      {
-        onConflict: "blocker_id,blocked_id",
-        ignoreDuplicates: true,
-      },
-    )
-    .select("blocker_id, blocked_id, created_at")
-    .maybeSingle();
+  if (error) {
+    if (error.code === "22023") {
+      return NextResponse.json({ error: "You cannot block yourself." }, { status: 400 });
+    }
+    if (error.code === "P0002") {
+      return NextResponse.json({ error: "User not found." }, { status: 404 });
+    }
 
-  if (blockError) {
-    console.error(
-      "Failed to create Agore block:",
-      blockError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to block this user." },
-      { status: 500 },
-    );
-  }
-
-  const { error: followCleanupError } = await admin
-    .from("follows")
-    .delete()
-    .or(
-      `and(follower_id.eq.${user.id},following_id.eq.${targetUserId}),and(follower_id.eq.${targetUserId},following_id.eq.${user.id})`,
-    );
-
-  if (followCleanupError) {
-    console.error(
-      "Failed to clean up Agore follows after block:",
-      followCleanupError,
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          "The user was blocked, but the follow relationship could not be fully cleaned up.",
-      },
-      { status: 500 },
-    );
+    console.error("Failed to block Agore user:", error);
+    return NextResponse.json({ error: "Unable to block this user." }, { status: 500 });
   }
 
   return NextResponse.json({
     blocked: true,
-    block: block ?? null,
+    changed: data?.changed === true,
+    block: data?.block ?? null,
   });
 }
 

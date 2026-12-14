@@ -1,5 +1,7 @@
 \set ON_ERROR_STOP on
 
+CREATE SCHEMA IF NOT EXISTS private;
+
 DO $roles$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
@@ -80,6 +82,7 @@ UPDATE public.profiles SET account_status = 'disabled'
 WHERE id = '00000000-0000-0000-0000-000000000005';
 
 \ir ../../supabase/migrations/20261214150000_create_direct_conversations_atomically.sql
+\ir ../../supabase/migrations/20261214160000_atomic_follow_block_mutations.sql
 
 DO $checks$
 DECLARE
@@ -166,3 +169,120 @@ END;
 $privileges$;
 
 \echo 'SEC-04 atomic direct conversation tests passed'
+
+
+DO $relationship_mutations$
+DECLARE
+  result jsonb;
+BEGIN
+  SET LOCAL ROLE service_role;
+  result := public.agore_create_follow(
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000002'
+  );
+  RESET ROLE;
+
+  IF result->>'changed' <> 'true' THEN
+    RAISE EXCEPTION 'new follow was not marked changed';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  result := public.agore_create_follow(
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000002'
+  );
+  RESET ROLE;
+
+  IF result->>'changed' <> 'false' THEN
+    RAISE EXCEPTION 'duplicate follow was not idempotent';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  result := public.agore_create_follow(
+    '00000000-0000-0000-0000-000000000002',
+    '00000000-0000-0000-0000-000000000001'
+  );
+  RESET ROLE;
+
+  IF result->>'changed' <> 'true' THEN
+    RAISE EXCEPTION 'reverse follow was not created';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  result := public.agore_block_user(
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000002'
+  );
+  RESET ROLE;
+
+  IF result->>'blocked' <> 'true' OR result->>'changed' <> 'true' THEN
+    RAISE EXCEPTION 'block operation did not report a new block';
+  END IF;
+
+  IF EXISTS (
+    SELECT 1 FROM public.follows
+    WHERE (follower_id = '00000000-0000-0000-0000-000000000001'
+       AND following_id = '00000000-0000-0000-0000-000000000002')
+       OR (follower_id = '00000000-0000-0000-0000-000000000002'
+       AND following_id = '00000000-0000-0000-0000-000000000001')
+  ) THEN
+    RAISE EXCEPTION 'block operation did not remove both follow directions';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+  result := public.agore_block_user(
+    '00000000-0000-0000-0000-000000000001',
+    '00000000-0000-0000-0000-000000000002'
+  );
+  RESET ROLE;
+
+  IF result->>'changed' <> 'false' THEN
+    RAISE EXCEPTION 'repeated block was not idempotent';
+  END IF;
+
+  BEGIN
+    PERFORM public.agore_create_follow(
+      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000001'
+    );
+    RAISE EXCEPTION 'follow was accepted after a block';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    IF SQLERRM NOT LIKE '%AGORE_RELATIONSHIP_BLOCKED%' THEN RAISE; END IF;
+  END;
+
+  BEGIN
+    PERFORM public.agore_create_follow(
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000005'
+    );
+    RAISE EXCEPTION 'follow to disabled profile was accepted';
+  EXCEPTION WHEN SQLSTATE 'P0002' THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM public.agore_block_user(
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000001'
+    );
+    RAISE EXCEPTION 'self-block was accepted';
+  EXCEPTION WHEN SQLSTATE '22023' THEN NULL;
+  END;
+END;
+$relationship_mutations$;
+
+DO $relationship_privileges$
+BEGIN
+  IF has_function_privilege('anon', 'public.agore_create_follow(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.agore_create_follow(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.agore_block_user(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.agore_block_user(uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'untrusted role can execute relationship mutation RPCs';
+  END IF;
+  IF NOT has_function_privilege('service_role', 'public.agore_create_follow(uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.agore_block_user(uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'service_role cannot execute relationship mutation RPCs';
+  END IF;
+END;
+$relationship_privileges$;
+
+\echo 'Atomic follow/block regression tests passed'
