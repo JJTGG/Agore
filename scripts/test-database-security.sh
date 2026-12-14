@@ -89,3 +89,6 @@ if [[ "$remaining_admins" != "1" ]]; then
 fi
 
 echo "Concurrent last-admin demotion/removal test passed."
+
+psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
+  --file tests/database/storage-realtime-access.sql
