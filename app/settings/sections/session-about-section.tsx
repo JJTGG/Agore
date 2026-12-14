@@ -4,9 +4,13 @@
 import { useState } from "react";
 import {
   Info,
+  Loader2,
   LogOut,
+  MonitorSmartphone,
   ShieldCheck,
 } from "lucide-react";
+
+import { createClient } from "@/lib/supabase/browser";
 
 type SessionAboutSectionProps = {
   accountEmail: string | null;
@@ -19,6 +23,43 @@ export default function SessionAboutSection({
 }: SessionAboutSectionProps) {
   const [signOutError, setSignOutError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
+  const [revokingOtherSessions, setRevokingOtherSessions] = useState(false);
+  const [sessionSuccess, setSessionSuccess] = useState("");
+  const supabase = createClient();
+
+  async function revokeOtherSessions() {
+    if (revokingOtherSessions) {
+      return;
+    }
+
+    setSignOutError("");
+    setSessionSuccess("");
+    setRevokingOtherSessions(true);
+
+    try {
+      const { error } = await supabase.auth.signOut({
+        scope: "others",
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      setSessionSuccess(
+        "Other sessions have been revoked. Their existing access tokens may remain valid until they expire; this device stays signed in.",
+      );
+    } catch (error) {
+      console.error("Agoré other-session revocation failed:", error);
+
+      setSignOutError(
+        error instanceof Error
+          ? error.message
+          : "Unable to revoke other sessions. Please try again.",
+      );
+    } finally {
+      setRevokingOtherSessions(false);
+    }
+  }
 
   async function handleSignOut() {
     if (signingOut) {
@@ -102,17 +143,41 @@ export default function SessionAboutSection({
         </div>
 
         <div className="mt-5 border-t border-[var(--border)] pt-4">
-          <button
-            type="button"
-            onClick={() => void handleSignOut()}
-            disabled={signingOut}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--danger)]/30 px-4 py-3 text-sm font-semibold text-[var(--danger)] transition hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <LogOut size={17} />
-            {signingOut
-              ? "Signing out…"
-              : "Sign out of Agoré"}
-          </button>
+          <div className="space-y-3">
+            <button
+              type="button"
+              onClick={() => void revokeOtherSessions()}
+              disabled={revokingOtherSessions || signingOut}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] px-4 py-3 text-sm font-semibold transition hover:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {revokingOtherSessions ? (
+                <Loader2 size={17} className="animate-spin" />
+              ) : (
+                <MonitorSmartphone size={17} />
+              )}
+              {revokingOtherSessions
+                ? "Revoking other sessions…"
+                : "Sign out other sessions"}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              disabled={signingOut || revokingOtherSessions}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--danger)]/30 px-4 py-3 text-sm font-semibold text-[var(--danger)] transition hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <LogOut size={17} />
+              {signingOut
+                ? "Signing out…"
+                : "Sign out of Agoré"}
+            </button>
+          </div>
+
+          {sessionSuccess ? (
+            <p role="status" className="mt-4 rounded-xl border border-[var(--success)]/30 bg-[var(--success-soft)] px-4 py-3 text-sm leading-6">
+              {sessionSuccess}
+            </p>
+          ) : null}
 
           <p className="mt-3 text-xs leading-5 text-[var(--muted)]">
             Sign out when you're using a shared or
@@ -162,9 +227,7 @@ export default function SessionAboutSection({
       </div>
 
       <p className="mt-5 text-xs leading-5 text-[var(--muted)]">
-        This section displays the current authenticated
-        account. It does not provide a list of active
-        sessions or remote session-revocation controls.
+        Agoré can revoke all other active sessions, but this screen does not yet provide a device-by-device session list or individual session controls.
       </p>
     </section>
   );
