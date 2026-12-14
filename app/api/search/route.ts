@@ -161,6 +161,8 @@ export async function GET(request: Request) {
   const parsedQuery = searchSchema.safeParse({
     q: rawQuery || undefined,
     limit: searchParams.get("limit") ?? undefined,
+    peopleOffset: searchParams.get("peopleOffset") ?? undefined,
+    postsOffset: searchParams.get("postsOffset") ?? undefined,
   });
 
   if (!parsedQuery.success) {

@@ -1131,7 +1131,7 @@ export default function ExplorePage() {
                   </div>
 
                   {people.length > 0 ? (
-                    {renderPeopleCards(people.slice(0, 6), true)}
+                    renderPeopleCards(people.slice(0, 6), true)
                   ) : (
                     <p className="rounded-2xl border border-[var(--border)] p-4 text-sm leading-6 text-[var(--muted)]">
                       No new people to recommend right now. Try searching for a name or username.
