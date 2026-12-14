@@ -6,6 +6,7 @@ import {
   canAdministerOrganization,
   isValidCountryCode,
   resolveAgeCohort,
+  resolveAgeCohortFromAppMetadata,
   canCreateV1AccountType,
   TEEN_FEATURE_ACCESS,
   V1_ACCOUNT_TYPES,
@@ -116,6 +117,65 @@ test("automatically transitions a protected teen record to adult at 18", () => {
       { cohort: "teen", transition_date: null },
       today,
     ),
+    null,
+  );
+});
+
+test("resolves the protected age record before allowing profile creation", () => {
+  assert.equal(
+    resolveAgeCohortFromAppMetadata({
+      agore_age_assurance: {
+        cohort: "teen",
+        transition_date: "2028-12-13",
+      },
+    }, today),
+    "teen",
+  );
+  assert.equal(
+    resolveAgeCohortFromAppMetadata({
+      agore_age_assurance: {
+        cohort: "teen",
+        transition_date: "2026-12-14",
+      },
+    }, today),
+    "adult",
+  );
+  assert.equal(
+    resolveAgeCohortFromAppMetadata({
+      agore_age_assurance: {
+        cohort: "adult",
+        transition_date: null,
+      },
+    }, today),
+    "adult",
+  );
+  assert.equal(
+    resolveAgeCohortFromAppMetadata({}),
+    null,
+  );
+});
+
+test("recognizes only the legacy 18+ self-attestation as adult", () => {
+  assert.equal(
+    resolveAgeCohortFromAppMetadata({
+      agore_legal_acceptance_history: [
+        {
+          age_confirmed: true,
+          age_confirmation_method: "self_attestation",
+        },
+      ],
+    }),
+    "adult",
+  );
+  assert.equal(
+    resolveAgeCohortFromAppMetadata({
+      agore_legal_acceptance_history: [
+        {
+          age_confirmed: true,
+          age_confirmation_method: "unknown",
+        },
+      ],
+    }),
     null,
   );
 });

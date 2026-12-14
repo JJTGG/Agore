@@ -3,6 +3,7 @@ import { z } from "zod";
 
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveAgeCohortFromAppMetadata } from "@/lib/identity/account-policy";
 
 const onboardingSchema = z.object({
   displayName: z.string().trim().min(1).max(80),
@@ -79,6 +80,20 @@ export async function POST(request: Request) {
     }
 
     if (!existingProfile) {
+      const ageCohort = resolveAgeCohortFromAppMetadata(
+        authoritativeUser.app_metadata,
+      );
+
+      if (!ageCohort) {
+        return NextResponse.json(
+          {
+            error:
+              "Complete Agoré's age eligibility confirmation before creating your profile.",
+          },
+          { status: 403 },
+        );
+      }
+
       let body: unknown;
 
       try {

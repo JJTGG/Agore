@@ -106,6 +106,65 @@ function addYears(date: { year: number; month: number; day: number }, years: num
   return transition.toISOString().slice(0, 10);
 }
 
+export function resolveAgeCohortFromAppMetadata(
+  appMetadata: Record<string, unknown> | null | undefined,
+  today = new Date(),
+): AgeCohort | null {
+  if (!appMetadata) {
+    return null;
+  }
+
+  const storedRecord = appMetadata.agore_age_assurance;
+
+  if (storedRecord && typeof storedRecord === "object") {
+    const record = storedRecord as {
+      cohort?: unknown;
+      transition_date?: unknown;
+    };
+
+    if (
+      record.cohort === "adult" &&
+      record.transition_date === null
+    ) {
+      return "adult";
+    }
+
+    if (
+      record.cohort === "teen" &&
+      typeof record.transition_date === "string"
+    ) {
+      return resolveAgeCohort(
+        {
+          cohort: "teen",
+          transition_date: record.transition_date,
+        },
+        today,
+      );
+    }
+
+    return null;
+  }
+
+  const history = appMetadata.agore_legal_acceptance_history;
+
+  if (
+    Array.isArray(history) &&
+    history.some((entry) =>
+      typeof entry === "object" &&
+      entry !== null &&
+      "age_confirmed" in entry &&
+      entry.age_confirmed === true &&
+      "age_confirmation_method" in entry &&
+      entry.age_confirmation_method === "self_attestation"
+    )
+  ) {
+    // The legacy signup flow explicitly required an 18+ attestation.
+    return "adult";
+  }
+
+  return null;
+}
+
 export function assessV1AgeEligibility(
   dateOfBirth: string,
   today = new Date(),
