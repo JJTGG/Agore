@@ -79,25 +79,41 @@ async function getBlockedUserIds(
   admin: ReturnType<typeof createAdminClient>,
   userId: string,
 ) {
-  const { data, error } = await admin
-    .from("blocks")
-    .select("blocker_id, blocked_id")
-    .or(
-      `blocker_id.eq.${userId},blocked_id.eq.${userId}`,
-    );
+  const relationships: Array<{
+    blocker_id: string;
+    blocked_id: string;
+  }> = [];
+  const pageSize = 500;
 
-  if (error) {
-    console.error(
-      "Failed to load Agore block relationships for discovery:",
-      error,
-    );
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await admin
+      .from("blocks")
+      .select("blocker_id, blocked_id")
+      .or(
+        `blocker_id.eq.${userId},blocked_id.eq.${userId}`,
+      )
+      .order("blocker_id", { ascending: true })
+      .order("blocked_id", { ascending: true })
+      .range(offset, offset + pageSize - 1);
 
-    throw new Error("Unable to prepare discovery.");
+    if (error) {
+      console.error(
+        "Failed to load Agore block relationships for discovery:",
+        error,
+      );
+
+      throw new Error("Unable to prepare discovery.");
+    }
+
+    const page = data ?? [];
+    relationships.push(...page);
+
+    if (page.length < pageSize) break;
   }
 
   const blockedIds = new Set<string>([userId]);
 
-  for (const relationship of data ?? []) {
+  for (const relationship of relationships) {
     blockedIds.add(relationship.blocker_id);
     blockedIds.add(relationship.blocked_id);
   }
@@ -212,34 +228,41 @@ export async function GET(request: Request) {
   let followedIds: string[] = [];
 
   if (isDiscovery) {
-    const {
-      data: follows,
-      error: followsError,
-    } = await admin
-      .from("follows")
-      .select("following_id")
-      .eq("follower_id", user.id);
+    const follows: Array<{ following_id: string }> = [];
+    const pageSize = 500;
 
-    if (followsError) {
-      console.error(
-        "Failed to load Agore following relationships:",
-        followsError,
-      );
+    for (let offset = 0; ; offset += pageSize) {
+      const {
+        data: pageData,
+        error: followsError,
+      } = await admin
+        .from("follows")
+        .select("following_id")
+        .eq("follower_id", user.id)
+        .order("following_id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
 
-      return NextResponse.json(
-        {
-          error: "Unable to prepare discovery.",
-        },
-        { status: 500 },
-      );
+      if (followsError) {
+        console.error(
+          "Failed to load Agore following relationships:",
+          followsError,
+        );
+
+        return NextResponse.json(
+          {
+            error: "Unable to prepare discovery.",
+          },
+          { status: 500 },
+        );
+      }
+
+      const page = pageData ?? [];
+      follows.push(...page);
+      if (page.length < pageSize) break;
     }
 
     followedIds = [
-      ...new Set(
-        (follows ?? []).map(
-          (follow) => follow.following_id,
-        ),
-      ),
+      ...new Set(follows.map((follow) => follow.following_id)),
     ];
   }
 
@@ -360,35 +383,42 @@ export async function GET(request: Request) {
   let groups: Group[] = [];
 
   if (searchTerm) {
-    const {
-      data: memberships,
-      error: membershipError,
-    } = await admin
-      .from("conversation_members")
-      .select("conversation_id")
-      .eq("user_id", user.id)
-      .is("left_at", null);
+    const memberships: Array<{ conversation_id: string }> = [];
+    const pageSize = 500;
 
-    if (membershipError) {
-      console.error(
-        "Failed to load Agore group memberships for search:",
-        membershipError,
-      );
+    for (let offset = 0; ; offset += pageSize) {
+      const {
+        data: pageData,
+        error: membershipError,
+      } = await admin
+        .from("conversation_members")
+        .select("conversation_id")
+        .eq("user_id", user.id)
+        .is("left_at", null)
+        .order("conversation_id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
 
-      return NextResponse.json(
-        {
-          error: "Unable to search groups.",
-        },
-        { status: 500 },
-      );
+      if (membershipError) {
+        console.error(
+          "Failed to load Agore group memberships for search:",
+          membershipError,
+        );
+
+        return NextResponse.json(
+          {
+            error: "Unable to search groups.",
+          },
+          { status: 500 },
+        );
+      }
+
+      const page = pageData ?? [];
+      memberships.push(...page);
+      if (page.length < pageSize) break;
     }
 
     const groupConversationIds = [
-      ...new Set(
-        (memberships ?? []).map(
-          (membership) => membership.conversation_id,
-        ),
-      ),
+      ...new Set(memberships.map((membership) => membership.conversation_id)),
     ];
 
     if (groupConversationIds.length > 0) {
