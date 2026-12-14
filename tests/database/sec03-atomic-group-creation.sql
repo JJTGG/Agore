@@ -162,3 +162,118 @@ END;
 $privileges$;
 
 \echo 'SEC-03 atomic group creation tests passed'
+
+
+-- Group settings are authorized and updated atomically inside PostgreSQL.
+INSERT INTO public.conversations (id, type, created_by, name, description)
+VALUES
+  ('10000000-0000-0000-0000-000000000010', 'group', '00000000-0000-0000-0000-000000000001', 'Before', 'Before description'),
+  ('10000000-0000-0000-0000-000000000011', 'direct', '00000000-0000-0000-0000-000000000001', NULL, NULL);
+
+INSERT INTO public.conversation_members (conversation_id, user_id, role, left_at)
+VALUES
+  ('10000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000001', 'admin', NULL),
+  ('10000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000002', 'member', NULL),
+  ('10000000-0000-0000-0000-000000000010', '00000000-0000-0000-0000-000000000003', 'admin', now()),
+  ('10000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000001', 'admin', NULL);
+
+\ir ../../supabase/migrations/20261214140000_update_group_settings_atomically.sql
+
+DO $group_settings$
+DECLARE
+  result jsonb;
+  saved_name text;
+  saved_description text;
+BEGIN
+  SET LOCAL ROLE service_role;
+  result := public.agore_update_group_settings(
+    '10000000-0000-0000-0000-000000000010',
+    '00000000-0000-0000-0000-000000000001',
+    'Updated group', 'Updated description', true, true
+  );
+  RESET ROLE;
+
+  IF result->'conversation'->>'name' <> 'Updated group'
+     OR result->'conversation'->>'description' <> 'Updated description' THEN
+    RAISE EXCEPTION 'group settings RPC did not return updated values';
+  END IF;
+
+  BEGIN
+    PERFORM public.agore_update_group_settings(
+      '10000000-0000-0000-0000-000000000010',
+      '00000000-0000-0000-0000-000000000002',
+      'Unauthorized', NULL, true, false
+    );
+    RAISE EXCEPTION 'non-admin updated group settings';
+  EXCEPTION WHEN SQLSTATE '42501' THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM public.agore_update_group_settings(
+      '10000000-0000-0000-0000-000000000010',
+      '00000000-0000-0000-0000-000000000003',
+      'Former admin', NULL, true, false
+    );
+    RAISE EXCEPTION 'former admin updated group settings';
+  EXCEPTION WHEN SQLSTATE '42501' THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM public.agore_update_group_settings(
+      '10000000-0000-0000-0000-000000000011',
+      '00000000-0000-0000-0000-000000000001',
+      'Direct rename', NULL, true, false
+    );
+    RAISE EXCEPTION 'direct conversation was accepted as a group';
+  EXCEPTION WHEN SQLSTATE '22023' THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM public.agore_update_group_settings(
+      '10000000-0000-0000-0000-000000000099',
+      '00000000-0000-0000-0000-000000000001',
+      'Missing', NULL, true, false
+    );
+    RAISE EXCEPTION 'missing conversation was accepted';
+  EXCEPTION WHEN SQLSTATE 'P0002' THEN NULL;
+  END;
+
+  BEGIN
+    PERFORM public.agore_update_group_settings(
+      '10000000-0000-0000-0000-000000000010',
+      '00000000-0000-0000-0000-000000000001',
+      ' ', NULL, true, false
+    );
+    RAISE EXCEPTION 'blank group name was accepted';
+  EXCEPTION WHEN SQLSTATE '22023' THEN NULL;
+  END;
+
+  PERFORM public.agore_update_group_settings(
+    '10000000-0000-0000-0000-000000000010',
+    '00000000-0000-0000-0000-000000000001',
+    NULL, '   ', false, true
+  );
+
+  SELECT name, description INTO saved_name, saved_description
+  FROM public.conversations
+  WHERE id = '10000000-0000-0000-0000-000000000010';
+
+  IF saved_name <> 'Updated group' OR saved_description IS NOT NULL THEN
+    RAISE EXCEPTION 'optional group field semantics were not preserved';
+  END IF;
+END;
+$group_settings$;
+
+DO $group_settings_privileges$
+BEGIN
+  IF has_function_privilege('anon', 'public.agore_update_group_settings(uuid,uuid,text,text,boolean,boolean)', 'EXECUTE')
+     OR has_function_privilege('authenticated', 'public.agore_update_group_settings(uuid,uuid,text,text,boolean,boolean)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'untrusted role can execute group settings RPC';
+  END IF;
+  IF NOT has_function_privilege('service_role', 'public.agore_update_group_settings(uuid,uuid,text,text,boolean,boolean)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'service_role cannot execute group settings RPC';
+  END IF;
+END;
+$group_settings_privileges$;
+
+\echo 'Atomic group settings regression tests passed'
