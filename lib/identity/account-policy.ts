@@ -14,6 +14,18 @@ export function requiresMfaChallenge(
   return nextLevel === "aal2" && currentLevel !== "aal2";
 }
 
+const SAFE_AUTH_RETURN_PATHS = new Set([
+  "/home",
+  "/auth/update-password",
+  "/onboarding",
+]);
+
+export function getSafeAuthReturnPath(value: string | null | undefined) {
+  return value && SAFE_AUTH_RETURN_PATHS.has(value)
+    ? value
+    : "/home";
+}
+
 export function isValidCountryCode(value: string) {
   if (!/^[A-Z]{2}$/.test(value)) {
     return false;
