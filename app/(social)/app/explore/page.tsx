@@ -90,53 +90,26 @@ function formatPostDate(value: string) {
 function ExploreTabs({
   activeTab,
   searched,
-  counts,
   onChange,
 }: {
   activeTab: ExploreTab;
   searched: boolean;
-  counts: {
-    people: number;
-    posts: number;
-    groups: number;
-  };
   onChange: (tab: ExploreTab) => void;
 }) {
   const tabs: Array<{
     id: ExploreTab;
     label: string;
-    count?: number;
   }> = searched
     ? [
         { id: "all", label: "All" },
-        {
-          id: "people",
-          label: "People",
-          count: counts.people,
-        },
-        {
-          id: "posts",
-          label: "Posts",
-          count: counts.posts,
-        },
-        {
-          id: "groups",
-          label: "Groups",
-          count: counts.groups,
-        },
+        { id: "people", label: "People" },
+        { id: "posts", label: "Posts" },
+        { id: "groups", label: "Groups" },
       ]
     : [
         { id: "all", label: "For you" },
-        {
-          id: "people",
-          label: "People",
-          count: counts.people,
-        },
-        {
-          id: "posts",
-          label: "Posts",
-          count: counts.posts,
-        },
+        { id: "people", label: "People" },
+        { id: "posts", label: "Posts" },
       ];
 
   return (
@@ -163,11 +136,6 @@ function ExploreTabs({
           >
             {tab.label}
 
-            {typeof tab.count === "number" && searched ? (
-              <span className="text-xs font-medium text-[var(--muted)]">
-                {tab.count}
-              </span>
-            ) : null}
           </button>
         );
       })}
@@ -942,11 +910,6 @@ export default function ExplorePage() {
             <ExploreTabs
               activeTab={activeTab}
               searched={searched}
-              counts={{
-                people: people.length,
-                posts: posts.length,
-                groups: groups.length,
-              }}
               onChange={changeTab}
             />
           </div>
