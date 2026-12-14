@@ -5,7 +5,10 @@ import {
   recordLegalConsentForUser,
 } from "@/lib/legal-consent-server";
 import { createClient } from "@/lib/supabase/server";
-import { requiresMfaChallenge } from "@/lib/identity/account-policy";
+import {
+  getSafeAuthReturnPath,
+  requiresMfaChallenge,
+} from "@/lib/identity/account-policy";
 
 function clearLegacyInviteCookie(response: NextResponse) {
   response.cookies.set({
@@ -56,17 +59,7 @@ function redirectToAuth(requestUrl: URL, error: string) {
 }
 
 function getSafeNextPath(requestUrl: URL) {
-  const next = requestUrl.searchParams.get("next");
-
-  const allowedPaths = [
-    "/home",
-    "/auth/update-password",
-    "/onboarding",
-  ];
-
-  return next && allowedPaths.includes(next)
-    ? next
-    : "/home";
+  return getSafeAuthReturnPath(requestUrl.searchParams.get("next"));
 }
 
 export async function GET(request: Request) {
@@ -152,6 +145,11 @@ export async function GET(request: Request) {
     if (assuranceError) {
       mfaDestination.searchParams.set("error", "assurance");
     }
+
+    mfaDestination.searchParams.set(
+      "next",
+      getSafeNextPath(requestUrl),
+    );
 
     return clearLegacyInviteCookie(
       NextResponse.redirect(mfaDestination),
