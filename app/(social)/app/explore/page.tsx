@@ -59,6 +59,7 @@ type SearchResponse = {
   posts: Post[];
   groups: Group[];
   followingIds: string[];
+  pagination?: { peopleHasMore: boolean; postsHasMore: boolean };
 };
 
 type ErrorResponse = {
@@ -426,6 +427,10 @@ export default function ExplorePage() {
   const [searched, setSearched] = useState(false);
   const [activeTab, setActiveTab] = useState<ExploreTab>("all");
   const [error, setError] = useState("");
+  const [peopleHasMore, setPeopleHasMore] = useState(false);
+  const [postsHasMore, setPostsHasMore] = useState(false);
+  const [loadingMorePeople, setLoadingMorePeople] = useState(false);
+  const [loadingMorePosts, setLoadingMorePosts] = useState(false);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -529,6 +534,8 @@ export default function ExplorePage() {
         : [];
 
       setPeople(nextPeople);
+      setPeopleHasMore(Boolean(result.pagination?.peopleHasMore));
+      setPostsHasMore(Boolean(result.pagination?.postsHasMore));
 
       setPosts(
         nextPosts.map((post) => ({
@@ -564,11 +571,79 @@ export default function ExplorePage() {
       setPosts([]);
       setGroups([]);
       setFollowing({});
+      setPeopleHasMore(false);
+      setPostsHasMore(false);
     } finally {
       if (requestId === requestSequence.current) {
         setSearching(false);
         setLoaded(true);
       }
+    }
+  }
+
+  async function loadMore(kind: "people" | "posts") {
+    const isPeople = kind === "people";
+    if (isPeople ? loadingMorePeople : loadingMorePosts) return;
+    const requestId = requestSequence.current;
+    const trimmedQuery = query.trim();
+    const params = new URLSearchParams({
+      limit: "20",
+      peopleOffset: String(isPeople ? people.length : 0),
+      postsOffset: String(isPeople ? 0 : posts.length),
+    });
+    if (trimmedQuery) params.set("q", trimmedQuery);
+    if (isPeople) setLoadingMorePeople(true);
+    else setLoadingMorePosts(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/search?${params.toString()}`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      const data = (await response.json()) as SearchResponse | ErrorResponse;
+      if (requestId !== requestSequence.current) return;
+      if (response.status === 401) {
+        router.push("/auth");
+        return;
+      }
+      if (!response.ok) {
+        throw new Error("error" in data && data.error ? data.error : "Unable to load more results.");
+      }
+      const result = data as SearchResponse;
+      if (isPeople) {
+        const nextPeople = Array.isArray(result.people) ? result.people : [];
+        const nextFollowingIds = Array.isArray(result.followingIds) ? result.followingIds : [];
+        setPeople((current) => [
+          ...current,
+          ...nextPeople.filter((person) => !current.some((item) => item.id === person.id)),
+        ]);
+        setFollowing((current) => ({
+          ...current,
+          ...Object.fromEntries(nextPeople.map((person) => [
+            person.id,
+            nextFollowingIds.includes(person.id),
+          ])),
+        }));
+        setPeopleHasMore(Boolean(result.pagination?.peopleHasMore));
+      } else {
+        const nextPosts = Array.isArray(result.posts) ? result.posts : [];
+        setPosts((current) => [
+          ...current,
+          ...nextPosts
+            .filter((post) => !current.some((item) => item.id === post.id))
+            .map((post) => ({
+              ...post,
+              post_media: Array.isArray(post.post_media) ? post.post_media : [],
+            })),
+        ]);
+        setPostsHasMore(Boolean(result.pagination?.postsHasMore));
+      }
+    } catch (requestError) {
+      if (requestId !== requestSequence.current) return;
+      setError(requestError instanceof Error ? requestError.message : "Unable to load more results.");
+    } finally {
+      if (isPeople) setLoadingMorePeople(false);
+      else setLoadingMorePosts(false);
     }
   }
 
@@ -901,6 +976,7 @@ export default function ExplorePage() {
                       </div>
 
                       {renderPeopleCards(visiblePeople)}
+                {peopleHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("people")} disabled={loadingMorePeople} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePeople ? "Loading…" : "Load more people"}</button></div>) : null}
                     </section>
                   ) : null}
 
@@ -917,6 +993,7 @@ export default function ExplorePage() {
                       </div>
 
                       {renderPostList(visiblePosts)}
+                {postsHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("posts")} disabled={loadingMorePosts} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePosts ? "Loading…" : "Load more posts"}</button></div>) : null}
                     </section>
                   ) : null}
 
@@ -950,7 +1027,7 @@ export default function ExplorePage() {
                 </div>
 
                 {people.length > 0 ? (
-                  renderPeopleCards(people)
+                  <>{renderPeopleCards(people)}{peopleHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("people")} disabled={loadingMorePeople} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePeople ? "Loading…" : "Load more people"}</button></div>) : null}</>
                 ) : (
                   <p className="rounded-2xl border border-[var(--border)] p-5 text-sm leading-6 text-[var(--muted)]">
                     No new people to recommend right now. Try searching by name or username.
@@ -970,7 +1047,7 @@ export default function ExplorePage() {
                 </div>
 
                 {posts.length > 0 ? (
-                  renderPostList(posts)
+                  <>{renderPostList(posts)}{postsHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("posts")} disabled={loadingMorePosts} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePosts ? "Loading…" : "Load more posts"}</button></div>) : null}</>
                 ) : (
                   <p className="mx-4 rounded-2xl border border-[var(--border)] p-5 text-sm leading-6 text-[var(--muted)] sm:mx-0">
                     No recent posts from new voices are available yet.
@@ -1001,7 +1078,7 @@ export default function ExplorePage() {
                   </div>
 
                   {posts.length > 0 ? (
-                    renderPostList(posts)
+                    <>{renderPostList(posts)}{postsHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("posts")} disabled={loadingMorePosts} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePosts ? "Loading…" : "Load more posts"}</button></div>) : null}</>
                   ) : (
                     <p className="mx-4 rounded-2xl border border-[var(--border)] p-5 text-sm leading-6 text-[var(--muted)] sm:mx-0">
                       No recent posts from new voices are available yet.
@@ -1031,7 +1108,7 @@ export default function ExplorePage() {
                   </div>
 
                   {people.length > 0 ? (
-                    renderPeopleCards(people.slice(0, 6), true)
+                    <>{renderPeopleCards(people.slice(0, 6), true)}{peopleHasMore ? (<div className="mt-4 flex justify-center"><button type="button" onClick={() => void loadMore("people")} disabled={loadingMorePeople} className="rounded-full border border-[var(--border)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50">{loadingMorePeople ? "Loading…" : "Load more people"}</button></div>) : null}</>
                   ) : (
                     <p className="rounded-2xl border border-[var(--border)] p-4 text-sm leading-6 text-[var(--muted)]">
                       No new people to recommend right now. Try searching for a name or username.

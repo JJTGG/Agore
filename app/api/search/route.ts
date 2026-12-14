@@ -11,6 +11,8 @@ import {
 const searchSchema = z.object({
   q: z.string().trim().min(2).max(50).optional(),
   limit: z.coerce.number().int().min(1).max(30).default(20),
+  peopleOffset: z.coerce.number().int().min(0).max(100000).default(0),
+  postsOffset: z.coerce.number().int().min(0).max(100000).default(0),
 });
 
 type Profile = {
@@ -175,6 +177,8 @@ export async function GET(request: Request) {
   const queryText = parsedQuery.data.q ?? "";
   const isDiscovery = queryText.length === 0;
   const limit = parsedQuery.data.limit;
+  const peopleOffset = parsedQuery.data.peopleOffset;
+  const postsOffset = parsedQuery.data.postsOffset;
 
   const searchTerm = isDiscovery
     ? null
@@ -263,9 +267,7 @@ export async function GET(request: Request) {
         ascending: !isDiscovery,
       },
     )
-    .limit(
-      isDiscovery ? Math.min(limit, 12) : limit,
-    );
+    .range(peopleOffset, peopleOffset + limit);
 
   peopleQuery = excludeIds(
     peopleQuery,
@@ -324,9 +326,7 @@ export async function GET(request: Request) {
     .order("created_at", {
       ascending: false,
     })
-    .limit(
-      isDiscovery ? Math.min(limit, 20) : limit,
-    );
+    .range(postsOffset, postsOffset + limit);
 
   postsQuery = excludeIds(
     postsQuery,
@@ -471,10 +471,13 @@ export async function GET(request: Request) {
     );
   }
 
-  const people = (peopleRows ?? []) as Profile[];
+  const peopleHasMore = (peopleRows ?? []).length > limit;
+  const postsHasMore = (postRows ?? []).length > limit;
+
+  const people = ((peopleRows ?? []).slice(0, limit)) as Profile[];
 
   const posts = (
-    (postRows ?? []) as unknown as PostQueryRow[]
+    ((postRows ?? []).slice(0, limit)) as unknown as PostQueryRow[]
   ).map(normalizePost);
 
   /*
@@ -526,5 +529,6 @@ export async function GET(request: Request) {
     posts,
     groups,
     followingIds,
+    pagination: { peopleHasMore, postsHasMore },
   });
 }
