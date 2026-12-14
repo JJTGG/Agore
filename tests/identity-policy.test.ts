@@ -15,7 +15,7 @@ const today = new Date("2026-12-14T12:00:00.000Z");
 
 test("enforces the approved 16-year minimum at the exact birthday boundary", () => {
   assert.equal(
-    assessV1AgeEligibility("2010-12-14", today).reason,
+    assessV1AgeEligibility("2010-12-15", today).reason,
     "under_minimum_age",
   );
   assert.equal(
@@ -92,6 +92,8 @@ test("validates ISO-style country codes and rejects malformed values", () => {
   assert.equal(isValidCountryCode("US"), true);
   assert.equal(isValidCountryCode("NGA"), false);
   assert.equal(isValidCountryCode("1G"), false);
+  assert.equal(isValidCountryCode("ZZ"), false);
+  assert.equal(isValidCountryCode("EU"), false);
 });
 
 test("automatically transitions a protected teen record to adult at 18", () => {
