@@ -27,6 +27,7 @@ CREATE TABLE public.profiles (
 CREATE TABLE public.blocks (
   blocker_id uuid NOT NULL REFERENCES public.profiles(id),
   blocked_id uuid NOT NULL REFERENCES public.profiles(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (blocker_id, blocked_id)
 );
 CREATE TABLE public.user_settings (
@@ -36,6 +37,7 @@ CREATE TABLE public.user_settings (
 CREATE TABLE public.follows (
   follower_id uuid NOT NULL REFERENCES public.profiles(id),
   following_id uuid NOT NULL REFERENCES public.profiles(id),
+  created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (follower_id, following_id)
 );
 CREATE TABLE public.conversations (
