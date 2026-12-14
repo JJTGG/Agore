@@ -521,6 +521,12 @@ export default function MfaSection() {
           <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
             Enter a fresh code from this authenticator to confirm the removal.
           </p>
+          {verifiedFactors.length === 1 &&
+          verifiedFactors[0]?.id === removal.factorId ? (
+            <p className="mt-3 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3 py-2 text-sm leading-6 text-[var(--danger)]">
+              This is your last verified authenticator. Removing it disables authenticator-based sign-in verification for this account. Features that require AAL2 may become unavailable until you enroll another factor.
+            </p>
+          ) : null}
           <input
             type="text"
             inputMode="numeric"
