@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import type { createClient } from "@/lib/supabase/server";
+import { hasVerifiedTotpFactor } from "@/lib/identity/account-policy";
+import { assessPrivilegedMfa } from "@/lib/identity/privileged-mfa-policy";
 
 type ServerSupabaseClient = Awaited<ReturnType<typeof createClient>>;
 
@@ -30,13 +32,24 @@ export async function verifyPrivilegedMfa(
 
   if (factorsError) {
     console.error(`Unable to verify Agore ${surface} MFA enrollment:`, factorsError);
-    return failure(503, "ADMIN_MFA_UNAVAILABLE", `${surface} security requirements could not be verified.`);
+    const decision = assessPrivilegedMfa({
+      factorLookupFailed: true,
+      hasVerifiedTotp: false,
+    });
+    return failure(
+      decision!.status,
+      decision!.code,
+      `${surface} security requirements could not be verified.`,
+    );
   }
 
-  if (!(factorsData?.totp ?? []).some((factor) => factor.status === "verified")) {
+  const hasVerifiedTotp = hasVerifiedTotpFactor(factorsData?.totp ?? []);
+  const enrollmentDecision = assessPrivilegedMfa({ hasVerifiedTotp });
+
+  if (enrollmentDecision) {
     return failure(
-      403,
-      "ADMIN_MFA_ENROLLMENT_REQUIRED",
+      enrollmentDecision.status,
+      enrollmentDecision.code,
       `A verified authenticator is required for ${surface} access. Enroll one in Login & Security settings.`,
     );
   }
@@ -46,11 +59,28 @@ export async function verifyPrivilegedMfa(
 
   if (assuranceError) {
     console.error(`Unable to verify Agore ${surface} MFA assurance:`, assuranceError);
-    return failure(503, "ADMIN_MFA_UNAVAILABLE", `${surface} security requirements could not be verified.`);
+    const decision = assessPrivilegedMfa({
+      hasVerifiedTotp: true,
+      assuranceLookupFailed: true,
+    });
+    return failure(
+      decision!.status,
+      decision!.code,
+      `${surface} security requirements could not be verified.`,
+    );
   }
 
-  if (assurance.currentLevel !== "aal2") {
-    return failure(403, "ADMIN_MFA_REQUIRED", `Complete authenticator verification before accessing ${surface}.`);
+  const decision = assessPrivilegedMfa({
+    hasVerifiedTotp: true,
+    currentLevel: assurance.currentLevel,
+  });
+
+  if (decision) {
+    return failure(
+      decision.status,
+      decision.code,
+      `Complete authenticator verification before accessing ${surface}.`,
+    );
   }
 
   return { ok: true };
