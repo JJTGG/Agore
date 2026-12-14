@@ -356,3 +356,24 @@ Until these items are resolved, do not describe the repository migration history
 - [Supabase CLI migration repair](https://supabase.com/docs/reference/cli/supabase-migration-repair)
 - [Supabase CLI database query](https://supabase.com/docs/reference/cli/supabase-db-query)
 - [Supabase CLI setup action](https://github.com/supabase/setup-cli)
+
+## Database privilege regression tests
+
+The SEC-01/SEC-02 privilege and membership-trigger fixture runs against a
+**disposable PostgreSQL 17 database**. It drops and recreates the profiles,
+conversations, and conversation_members tables in the selected database.
+Never point it at production, staging, or any database containing data that
+must be retained.
+
+Set **TEST_DATABASE_URL** to a dedicated test database and run:
+
+```bash
+TEST_DATABASE_URL='postgresql://.../agore_security_test' \
+  ./scripts/test-database-security.sh
+```
+
+The fixture verifies profile column-level privileges, removal of direct
+membership writes for API roles, preservation of service-role writes, and
+database enforcement against demoting, removing, or deleting the final active
+group administrator. GitHub Actions provisions a fresh PostgreSQL 17 service
+and runs this fixture on the normal CI checks.
