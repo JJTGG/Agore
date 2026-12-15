@@ -193,6 +193,11 @@ BEGIN
 END;
 $disabled_profile_write$;
 
+-- Restore the fixture actor before later membership RPC cases reuse it.
+UPDATE public.profiles
+SET account_status = 'active'
+WHERE id = '00000000-0000-0000-0000-000000000003';
+
 -- Active users retain updates to the explicitly granted profile fields.
 SET ROLE authenticated;
 SELECT set_config(
