@@ -107,6 +107,7 @@ GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated;
 
 \ir ../../supabase/migrations/20261214100000_harden_profile_and_conversation_membership_access.sql
 \ir ../../supabase/migrations/20261215100000_require_active_profile_for_self_updates.sql
+\ir ../../supabase/migrations/20261215110000_allow_profile_owner_status_read.sql
 \ir ../../supabase/migrations/20261214120000_harden_group_membership_mutations.sql
 
 DO $assertions$
@@ -178,6 +179,30 @@ SELECT set_config(
   '00000000-0000-0000-0000-000000000003',
   false
 );
+DO $disabled_profile_visibility$
+DECLARE
+  own_status text;
+  other_profile_count integer;
+BEGIN
+  SELECT account_status
+    INTO own_status
+  FROM public.profiles
+  WHERE id = '00000000-0000-0000-0000-000000000003';
+
+  SELECT count(*)
+    INTO other_profile_count
+  FROM public.profiles
+  WHERE id = '00000000-0000-0000-0000-000000000001';
+
+  IF own_status IS DISTINCT FROM 'disabled' THEN
+    RAISE EXCEPTION 'disabled account cannot read its own account status';
+  END IF;
+
+  IF other_profile_count <> 1 THEN
+    RAISE EXCEPTION 'active profile visibility was unexpectedly changed';
+  END IF;
+END;
+$disabled_profile_visibility$;
 UPDATE public.profiles
 SET display_name = 'Disabled User Changed Name'
 WHERE id = '00000000-0000-0000-0000-000000000003';
