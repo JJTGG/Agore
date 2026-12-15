@@ -218,6 +218,29 @@ BEGIN
 END;
 $disabled_profile_write$;
 
+-- Other users must not discover a disabled profile through the owner exception.
+SET ROLE authenticated;
+SELECT set_config(
+  'request.jwt.claim.sub',
+  '00000000-0000-0000-0000-000000000001',
+  false
+);
+DO $disabled_profile_hidden_from_others$
+DECLARE
+  disabled_profile_count integer;
+BEGIN
+  SELECT count(*)
+    INTO disabled_profile_count
+  FROM public.profiles
+  WHERE id = '00000000-0000-0000-0000-000000000003';
+
+  IF disabled_profile_count <> 0 THEN
+    RAISE EXCEPTION 'disabled profile is visible to another authenticated user';
+  END IF;
+END;
+$disabled_profile_hidden_from_others$;
+RESET ROLE;
+
 -- Restore the fixture actor before later membership RPC cases reuse it.
 UPDATE public.profiles
 SET account_status = 'active'
