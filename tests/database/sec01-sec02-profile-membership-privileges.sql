@@ -166,6 +166,54 @@ VALUES
 INSERT INTO public.profiles (id, username, display_name)
 VALUES ('00000000-0000-0000-0000-000000000003', 'member-three', 'Member Three');
 
+-- Disabled users cannot bypass the API boundary with direct profile updates.
+UPDATE public.profiles
+SET account_status = 'disabled'
+WHERE id = '00000000-0000-0000-0000-000000000003';
+
+SET ROLE authenticated;
+SELECT set_config(
+  'request.jwt.claim.sub',
+  '00000000-0000-0000-0000-000000000003',
+  false
+);
+UPDATE public.profiles
+SET display_name = 'Disabled User Changed Name'
+WHERE id = '00000000-0000-0000-0000-000000000003';
+RESET ROLE;
+
+DO $disabled_profile_write$
+BEGIN
+  IF (SELECT display_name FROM public.profiles
+      WHERE id = '00000000-0000-0000-0000-000000000003')
+     <> 'Member Three' THEN
+    RAISE EXCEPTION 'disabled account changed its profile through direct RLS access';
+  END IF;
+END;
+$disabled_profile_write$;
+
+-- Active users retain updates to the explicitly granted profile fields.
+SET ROLE authenticated;
+SELECT set_config(
+  'request.jwt.claim.sub',
+  '00000000-0000-0000-0000-000000000001',
+  false
+);
+UPDATE public.profiles
+SET display_name = 'Admin One Updated'
+WHERE id = '00000000-0000-0000-0000-000000000001';
+RESET ROLE;
+
+DO $active_profile_write$
+BEGIN
+  IF (SELECT display_name FROM public.profiles
+      WHERE id = '00000000-0000-0000-0000-000000000001')
+     <> 'Admin One Updated' THEN
+    RAISE EXCEPTION 'active account lost its intended profile update access';
+  END IF;
+END;
+$active_profile_write$;
+
 INSERT INTO public.conversations (id, type)
 VALUES
   ('10000000-0000-0000-0000-000000000001', 'group'),
