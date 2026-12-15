@@ -197,3 +197,41 @@ The live production migration history does not contain all migrations present on
 ## 12. Acceptance rule
 
 MFA recovery is complete only when the entire lifecycle is implemented, automated abuse tests pass, the database privilege model is verified, notification and operational controls are evidenced, and privileged authorization demonstrably remains AAL2-only. A design document, green TypeScript build, or successful happy-path test alone does not satisfy this gate.
+
+## 11. Native Supabase Auth recovery-code capability assessment (2026-12-15)
+
+A review of the current Supabase Auth API specification and upstream SDK implementation found that native MFA recovery-code endpoints have been implemented in the Auth codebase. This does **not** mean the feature is currently available to Agoré's customer project.
+
+The current upstream Auth specification describes:
+- Recovery-code status retrieval.
+- Generation and regeneration, with plaintext codes returned only once.
+- Single-use verification from an AAL1 session.
+- Recovery-code verification that upgrades the session to AAL2 and adds `mfa/recovery_code` to the JWT `amr` claim.
+- Server-side failed-attempt lockout and IP-based rate limiting.
+- Recovery-code generation requiring an existing AAL2 session and at least one other verified factor; recovery codes cannot be the only factor.
+
+The upstream SDK exposes the corresponding `auth.mfa.recoveryCodes.*` methods behind `auth.experimental.recoveryCodes: true`, but its types mark the feature experimental and hidden because recovery codes are not yet publicly available to customer projects.
+
+Upstream Supabase Auth issue [#2979](https://github.com/supabase/auth/issues/2979), opened 2026-12-01 and still open when reviewed, confirms the availability gap:
+- Auth server implementation exists behind `GOTRUE_MFA_RECOVERY_CODES_*` configuration.
+- The Management API auth configuration has no recovery-code settings.
+- The Supabase CLI configuration has no `auth.mfa.recovery_codes` section.
+- Consequently, a customer project cannot enable or tune the feature through the supported hosted-project or local-CLI configuration surfaces.
+
+The current Agoré branch pins `@supabase/supabase-js` and `@supabase/auth-js` at 2.117.2. The local lab's resolved Auth service is 2.199.0. Neither the presence of hidden SDK methods nor the Auth server's OpenAPI routes is sufficient evidence that recovery codes are enabled or supported for Agoré.
+
+Supabase's November 13, 2026 product announcement and current account-security help material describe recovery codes for **Supabase dashboard accounts**. Those account-level features are separate from MFA recovery functionality for users of customer projects and must not be conflated.
+
+### Architecture impact
+
+1. Do not replace Agoré's proposed application-managed recovery flow with the native Supabase Auth recovery-code API at this time. The feature cannot currently be enabled for Agoré through supported configuration.
+2. Keep the existing design rule: Agoré recovery codes authorize only a short-lived, session-bound replacement-TOTP enrollment grant. They do not produce AAL2 and do not authorize privileged operations.
+3. Do not attempt to enable the native feature by injecting undocumented environment variables into the experimental local stack. That would be an unsupported test setup and would not establish hosted-project availability.
+4. Reassess native recovery codes when Supabase exposes supported Management API and CLI configuration and publicly documents customer-project availability.
+5. If native recovery codes become available later, treat their AAL2 elevation as a distinct security model. A successful native recovery-code verification carries `mfa/recovery_code` in `amr`; checking only for AAL2 plus the existence of a verified TOTP factor would be insufficient to enforce Agoré's current policy. Privileged authorization would need to distinguish a TOTP-verified session from a recovery-code-verified session, and that distinction would need to be enforced consistently across APIs and any database/RLS authorization boundaries.
+
+References:
+- [Supabase Auth API specification](https://github.com/supabase/auth/blob/master/openapi.yaml)
+- [Supabase Auth issue #2979 — no Management API fields or CLI config](https://github.com/supabase/auth/issues/2979)
+- [Supabase JavaScript SDK recovery-code API types](https://github.com/supabase/supabase-js/blob/master/packages/core/auth-js/src/lib/types.ts)
+- [Supabase backup sign-in options announcement](https://supabase.com/changelog/account-backup-sign-in) — applies to Supabase accounts, not customer-project Auth.
