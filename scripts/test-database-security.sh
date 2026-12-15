@@ -95,5 +95,13 @@ psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
 
 # Run the atomic group-creation fixture last because it recreates its own
 # minimal public-table schema in this disposable database.
+# The direct-conversation fixture owns a separate minimal schema and applies
+# the direct-conversation plus follow/block migrations. Run it before SEC-03,
+# which intentionally runs last because it recreates the minimal public schema.
+psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
+  --file tests/database/sec04-atomic-direct-conversation.sql
+
+# Run the atomic group-creation fixture last because it recreates its own
+# minimal public-table schema in this disposable database.
 psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
   --file tests/database/sec03-atomic-group-creation.sql
