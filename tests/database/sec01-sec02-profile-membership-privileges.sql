@@ -106,6 +106,7 @@ GRANT USAGE ON SCHEMA auth TO authenticated;
 GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated;
 
 \ir ../../supabase/migrations/20261214100000_harden_profile_and_conversation_membership_access.sql
+\ir ../../supabase/migrations/20261215100000_require_active_profile_for_self_updates.sql
 \ir ../../supabase/migrations/20261214120000_harden_group_membership_mutations.sql
 
 DO $assertions$
