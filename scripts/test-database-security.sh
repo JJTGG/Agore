@@ -101,6 +101,9 @@ psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
 psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
   --file tests/database/sec04-atomic-direct-conversation.sql
 
+psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
+  --file tests/database/sec05-active-social-write-policies.sql
+
 # Run the atomic group-creation fixture last because it recreates its own
 # minimal public-table schema in this disposable database.
 psql "$TEST_DATABASE_URL" --no-psqlrc --set ON_ERROR_STOP=1 \
