@@ -126,7 +126,7 @@ export async function POST(_: Request, context: RouteContext) {
 }
 
 export async function DELETE(_: Request, context: RouteContext) {
-  const { supabase, user } = await getAuthenticatedUser();
+  const { user } = await getAuthenticatedUser();
 
   if (!user) {
     return NextResponse.json(
@@ -153,13 +153,17 @@ export async function DELETE(_: Request, context: RouteContext) {
     );
   }
 
-  const { error: deleteError } = await supabase
-    .from("blocks")
-    .delete()
-    .eq("blocker_id", user.id)
-    .eq("blocked_id", targetUserId);
+  const admin = createAdminClient();
+  const { error: deleteError } = await admin.rpc("agore_unblock_user", {
+    p_actor_id: user.id,
+    p_target_user_id: targetUserId,
+  });
 
   if (deleteError) {
+    if (deleteError.code === "42501") {
+      return NextResponse.json({ error: "An active Agoré account is required." }, { status: 403 });
+    }
+
     console.error(
       "Failed to remove Agore block:",
       deleteError,

@@ -86,6 +86,16 @@ WHERE id = '00000000-0000-0000-0000-000000000005';
 \ir ../../supabase/migrations/20261214150000_create_direct_conversations_atomically.sql
 \ir ../../supabase/migrations/20261214160000_atomic_follow_block_mutations.sql
 
+-- Model the legacy grants, including separately assigned column grants.
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.follows, public.blocks, public.conversations
+  TO PUBLIC, anon, authenticated, service_role;
+GRANT INSERT (follower_id), UPDATE (following_id) ON public.follows TO authenticated;
+GRANT INSERT (blocker_id), UPDATE (blocked_id) ON public.blocks TO anon;
+GRANT INSERT (created_by), UPDATE (name) ON public.conversations TO PUBLIC;
+
+\ir ../../supabase/migrations/20261218153512_protect_relationship_mutation_boundary.sql
+
+
 DO $checks$
 DECLARE
   result jsonb;
@@ -288,3 +298,115 @@ END;
 $relationship_privileges$;
 
 \echo 'Atomic follow/block regression tests passed'
+
+
+DO $direct_mutation_privileges$
+DECLARE
+  role_name text;
+  table_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    FOREACH table_name IN ARRAY ARRAY['public.follows', 'public.blocks', 'public.conversations'] LOOP
+      IF has_any_column_privilege(role_name, table_name, 'INSERT')
+         OR has_any_column_privilege(role_name, table_name, 'UPDATE')
+         OR has_table_privilege(role_name, table_name, 'DELETE') THEN
+        RAISE EXCEPTION '% retains direct write privileges on %', role_name, table_name;
+      END IF;
+      IF NOT has_table_privilege(role_name, table_name, 'SELECT') THEN
+        RAISE EXCEPTION '% lost existing read privileges on %', role_name, table_name;
+      END IF;
+    END LOOP;
+    IF has_function_privilege(role_name, 'public.agore_remove_follow(uuid,uuid)', 'EXECUTE')
+       OR has_function_privilege(role_name, 'public.agore_unblock_user(uuid,uuid)', 'EXECUTE') THEN
+      RAISE EXCEPTION '% can execute a privileged relationship removal RPC', role_name;
+    END IF;
+  END LOOP;
+  IF NOT has_function_privilege('service_role', 'public.agore_remove_follow(uuid,uuid)', 'EXECUTE')
+     OR NOT has_function_privilege('service_role', 'public.agore_unblock_user(uuid,uuid)', 'EXECUTE') THEN
+    RAISE EXCEPTION 'service role lost access to relationship removal RPCs';
+  END IF;
+  FOREACH table_name IN ARRAY ARRAY['public.follows', 'public.blocks', 'public.conversations'] LOOP
+    IF NOT has_table_privilege('service_role', table_name, 'INSERT')
+       OR NOT has_table_privilege('service_role', table_name, 'UPDATE')
+       OR NOT has_table_privilege('service_role', table_name, 'DELETE') THEN
+      RAISE EXCEPTION 'service role lost write privileges on %', table_name;
+    END IF;
+  END LOOP;
+END;
+$direct_mutation_privileges$;
+
+-- Seed rows for a disabled target and disabled actor: cleanup must succeed
+-- for active actors without allowing an inactive actor to change their rows.
+INSERT INTO public.follows (follower_id, following_id) VALUES
+  ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000005'),
+  ('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000003');
+INSERT INTO public.blocks (blocker_id, blocked_id) VALUES
+  ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000005'),
+  ('00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000003');
+
+DO $removal_checks$
+DECLARE
+  result jsonb;
+  actor constant uuid := '00000000-0000-0000-0000-000000000001';
+  target constant uuid := '00000000-0000-0000-0000-000000000002';
+  disabled constant uuid := '00000000-0000-0000-0000-000000000005';
+  third constant uuid := '00000000-0000-0000-0000-000000000003';
+BEGIN
+  SET LOCAL ROLE service_role;
+
+  result := public.agore_unblock_user(actor, target);
+  IF result IS DISTINCT FROM '{"blocked":false,"changed":true}'::jsonb THEN
+    RAISE EXCEPTION 'first unblock did not remove the existing block: %', result;
+  END IF;
+  result := public.agore_unblock_user(actor, target);
+  IF result IS DISTINCT FROM '{"blocked":false,"changed":false}'::jsonb THEN
+    RAISE EXCEPTION 'repeat unblock was not idempotent: %', result;
+  END IF;
+  result := public.agore_create_follow(actor, target);
+  IF result->>'changed' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'follow after unblock did not succeed';
+  END IF;
+  result := public.agore_remove_follow(actor, target);
+  IF result IS DISTINCT FROM '{"following":false,"changed":true}'::jsonb THEN
+    RAISE EXCEPTION 'first unfollow did not remove the existing follow: %', result;
+  END IF;
+  result := public.agore_remove_follow(actor, target);
+  IF result IS DISTINCT FROM '{"following":false,"changed":false}'::jsonb THEN
+    RAISE EXCEPTION 'repeat unfollow was not idempotent: %', result;
+  END IF;
+
+  result := public.agore_remove_follow(actor, disabled);
+  IF result->>'changed' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'active actor could not remove follow to inactive target';
+  END IF;
+  result := public.agore_unblock_user(actor, disabled);
+  IF result->>'changed' IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'active actor could not remove block on inactive target';
+  END IF;
+
+  BEGIN
+    PERFORM public.agore_remove_follow(disabled, third);
+    RAISE EXCEPTION 'disabled actor could unfollow';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'AGORE_RELATIONSHIP_ACTOR_UNAVAILABLE' THEN RAISE; END IF;
+  END;
+  BEGIN
+    PERFORM public.agore_unblock_user(disabled, third);
+    RAISE EXCEPTION 'disabled actor could unblock';
+  EXCEPTION WHEN insufficient_privilege THEN
+    IF SQLERRM <> 'AGORE_RELATIONSHIP_ACTOR_UNAVAILABLE' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+
+  IF NOT EXISTS (SELECT 1 FROM public.follows WHERE follower_id = disabled AND following_id = third)
+     OR NOT EXISTS (SELECT 1 FROM public.blocks WHERE blocker_id = disabled AND blocked_id = third) THEN
+    RAISE EXCEPTION 'rejected removals changed disabled actor relationships';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.follows WHERE follower_id = actor AND following_id IN (target, disabled))
+     OR EXISTS (SELECT 1 FROM public.blocks WHERE blocker_id = actor AND blocked_id IN (target, disabled)) THEN
+    RAISE EXCEPTION 'successful removals did not remove the relationship rows';
+  END IF;
+END;
+$removal_checks$;
+
+\echo 'Server-owned relationship mutation boundary tests passed'

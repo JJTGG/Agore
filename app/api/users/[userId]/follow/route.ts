@@ -140,7 +140,7 @@ export async function POST(_: Request, context: RouteContext) {
 }
 
 export async function DELETE(_: Request, context: RouteContext) {
-  const { supabase, user } = await getAuthenticatedUser();
+  const { user } = await getAuthenticatedUser();
 
   if (!user) {
     return NextResponse.json(
@@ -167,15 +167,17 @@ export async function DELETE(_: Request, context: RouteContext) {
     );
   }
 
-  const { data: deletedFollow, error: deleteError } = await supabase
-    .from("follows")
-    .delete()
-    .eq("follower_id", user.id)
-    .eq("following_id", targetUserId)
-    .select("follower_id")
-    .maybeSingle();
+  const admin = createAdminClient();
+  const { data, error: deleteError } = await admin.rpc("agore_remove_follow", {
+    p_actor_id: user.id,
+    p_target_user_id: targetUserId,
+  });
 
   if (deleteError) {
+    if (deleteError.code === "42501") {
+      return NextResponse.json({ error: "An active Agoré account is required." }, { status: 403 });
+    }
+
     console.error(
       "Failed to remove Agore follow:",
       deleteError,
@@ -189,6 +191,6 @@ export async function DELETE(_: Request, context: RouteContext) {
 
   return NextResponse.json({
     following: false,
-    changed: Boolean(deletedFollow),
+    changed: data?.changed === true,
   });
 }

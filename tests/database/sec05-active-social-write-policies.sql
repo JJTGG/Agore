@@ -31,15 +31,17 @@ CREATE TABLE public.profiles (
   account_status text NOT NULL CHECK (account_status IN ('active', 'disabled', 'deleted'))
 );
 CREATE TABLE public.posts (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   author_id uuid NOT NULL REFERENCES public.profiles(id),
   content text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
   deleted_at timestamptz
 );
 CREATE TABLE public.comments (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   post_id uuid NOT NULL REFERENCES public.posts(id),
   author_id uuid NOT NULL REFERENCES public.profiles(id),
+  parent_comment_id uuid REFERENCES public.comments(id),
   content text NOT NULL,
   deleted_at timestamptz
 );
@@ -252,6 +254,97 @@ BEGIN
   END IF;
 END;
 $active_writes$;
+
+-- The next migration closes direct hard-delete and deletion-marker bypasses
+-- while preserving the current API's creation and edit payloads.
+GRANT INSERT (deleted_at), UPDATE (deleted_at) ON public.comments TO PUBLIC;
+GRANT INSERT (deleted_at), UPDATE (deleted_at) ON public.posts TO authenticated;
+GRANT DELETE ON public.comments, public.posts TO anon;
+\ir ../../supabase/migrations/20261218153521_protect_server_owned_content_deletion.sql
+
+DO $content_privileges$
+DECLARE
+  role_name text;
+  table_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    FOREACH table_name IN ARRAY ARRAY['public.posts', 'public.comments'] LOOP
+      IF has_table_privilege(role_name, table_name, 'DELETE')
+         OR has_column_privilege(role_name, table_name, 'deleted_at', 'INSERT')
+         OR has_column_privilege(role_name, table_name, 'deleted_at', 'UPDATE') THEN
+        RAISE EXCEPTION '% retains a content-deletion bypass on %', role_name, table_name;
+      END IF;
+    END LOOP;
+  END LOOP;
+  IF NOT has_column_privilege('authenticated', 'public.posts', 'content', 'UPDATE')
+     OR NOT has_column_privilege('authenticated', 'public.comments', 'content', 'UPDATE')
+     OR NOT has_column_privilege('authenticated', 'public.comments', 'parent_comment_id', 'INSERT')
+     OR NOT has_column_privilege('service_role', 'public.comments', 'deleted_at', 'UPDATE')
+     OR NOT has_column_privilege('service_role', 'public.posts', 'deleted_at', 'UPDATE') THEN
+    RAISE EXCEPTION 'required user edit or server deletion privilege missing';
+  END IF;
+END;
+$content_privileges$;
+
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000001', false);
+DO $content_api_writes$
+DECLARE
+  created_post uuid;
+  created_comment uuid;
+  affected integer;
+BEGIN
+  INSERT INTO public.posts (author_id, content)
+  VALUES (auth.uid(), 'created via allowed payload') RETURNING id INTO created_post;
+  INSERT INTO public.comments (post_id, author_id, parent_comment_id, content)
+  VALUES (created_post, auth.uid(), NULL, 'created comment') RETURNING id INTO created_comment;
+  UPDATE public.posts SET content = 'edited post', updated_at = now() WHERE id = created_post;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  IF affected <> 1 THEN RAISE EXCEPTION 'active post edit no longer works'; END IF;
+  UPDATE public.comments SET content = 'edited comment' WHERE id = created_comment;
+  GET DIAGNOSTICS affected = ROW_COUNT;
+  IF affected <> 1 THEN RAISE EXCEPTION 'active comment edit no longer works'; END IF;
+
+  BEGIN
+    DELETE FROM public.comments WHERE id = created_comment;
+    RAISE EXCEPTION 'direct hard deletion of comment was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    DELETE FROM public.posts WHERE id = created_post;
+    RAISE EXCEPTION 'direct hard deletion of post was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    UPDATE public.comments SET deleted_at = now() WHERE id = created_comment;
+    RAISE EXCEPTION 'direct comment soft deletion was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    UPDATE public.posts SET deleted_at = now() WHERE id = created_post;
+    RAISE EXCEPTION 'direct post soft deletion was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN
+    INSERT INTO public.comments (post_id, author_id, content, deleted_at)
+    VALUES (created_post, auth.uid(), 'already deleted', now());
+    RAISE EXCEPTION 'direct insertion of a deleted comment was allowed';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END;
+$content_api_writes$;
+RESET ROLE;
+
+SET ROLE service_role;
+UPDATE public.comments SET deleted_at = now() WHERE content = 'edited comment';
+UPDATE public.posts SET deleted_at = now() WHERE content = 'edited post';
+RESET ROLE;
+
+DO $server_deletion$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM public.comments WHERE content = 'edited comment' AND deleted_at IS NOT NULL)
+     OR NOT EXISTS (SELECT 1 FROM public.posts WHERE content = 'edited post' AND deleted_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'trusted server soft-deletion path lost access';
+  END IF;
+END;
+$server_deletion$;
+
+\echo 'Server-owned content deletion boundary tests passed'
 
 DROP TABLE public.reposts CASCADE;
 DROP TABLE public.post_reactions CASCADE;
