@@ -57,6 +57,7 @@ INSERT INTO public.profiles (id) VALUES
   ('00000000-0000-0000-0000-000000000003'),
   ('00000000-0000-0000-0000-000000000004');
 
+\ir ../../supabase/migrations/20261214120000_harden_group_membership_mutations.sql
 \ir ../../supabase/migrations/20261214130000_create_groups_atomically.sql
 \ir ../../supabase/migrations/20261214170000_harden_group_add_block_checks.sql
 
@@ -181,6 +182,7 @@ VALUES
   ('10000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000001', 'admin', NULL);
 
 \ir ../../supabase/migrations/20261214140000_update_group_settings_atomically.sql
+\ir ../../supabase/migrations/20261218162622_enforce_active_group_rpc_actors.sql
 
 DO $group_settings$
 DECLARE
@@ -336,3 +338,111 @@ BEGIN
   END IF;
 END;
 $group_add_privileges$;
+
+
+-- SEC-08: service-role RPCs must independently verify current actor status.
+-- Existing group member row remains present when an account is disabled or deleted.
+DO $group_actor_status$
+DECLARE
+  actor uuid := '00000000-0000-0000-0000-000000000001';
+  member_id uuid := '00000000-0000-0000-0000-000000000002';
+  new_member uuid := '00000000-0000-0000-0000-000000000004';
+  missing_actor uuid := '00000000-0000-0000-0000-000000000099';
+  group_id uuid := '10000000-0000-0000-0000-000000000010';
+  state text;
+  candidate uuid;
+  fn text;
+BEGIN
+  FOREACH state IN ARRAY ARRAY['disabled','deleted','missing'] LOOP
+    IF state='missing' THEN
+      candidate := missing_actor;
+    ELSE
+      UPDATE public.profiles SET account_status=state WHERE id=actor;
+      candidate := actor;
+    END IF;
+
+    SET LOCAL ROLE service_role;
+    BEGIN
+      PERFORM public.agore_add_group_member(group_id,candidate,new_member);
+      RAISE EXCEPTION 'inactive/missing actor added a group member: %',state;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+      IF SQLERRM <> 'AGORE_GROUP_ACTOR_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+    BEGIN
+      PERFORM public.agore_update_group_member_role(group_id,candidate,member_id,'admin');
+      RAISE EXCEPTION 'inactive/missing actor changed a role: %',state;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+      IF SQLERRM <> 'AGORE_GROUP_ACTOR_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+    BEGIN
+      PERFORM public.agore_remove_group_member(group_id,candidate,member_id);
+      RAISE EXCEPTION 'inactive/missing actor removed another member: %',state;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+      IF SQLERRM <> 'AGORE_GROUP_ACTOR_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+    BEGIN
+      PERFORM public.agore_update_group_settings(group_id,candidate,'Forbidden update',NULL,true,false);
+      RAISE EXCEPTION 'inactive/missing actor updated group settings: %',state;
+    EXCEPTION WHEN SQLSTATE '42501' THEN
+      IF SQLERRM <> 'AGORE_GROUP_ACTOR_UNAVAILABLE' THEN RAISE; END IF;
+    END;
+    RESET ROLE;
+
+    IF EXISTS (SELECT 1 FROM public.conversation_members WHERE conversation_id=group_id AND user_id=new_member)
+       OR NOT EXISTS (SELECT 1 FROM public.conversation_members WHERE conversation_id=group_id AND user_id=member_id AND role='member' AND left_at IS NULL)
+       OR (SELECT name FROM public.conversations WHERE id=group_id) <> 'Updated group' THEN
+      RAISE EXCEPTION 'denied RPC changed group state: %',state;
+    END IF;
+  END LOOP;
+
+  -- Restore actor; real active admins can still exercise all four paths.
+  UPDATE public.profiles SET account_status='active' WHERE id=actor;
+  SET LOCAL ROLE service_role;
+  PERFORM public.agore_add_group_member(group_id,actor,new_member);
+  PERFORM public.agore_update_group_member_role(group_id,actor,member_id,'admin');
+  PERFORM public.agore_update_group_member_role(group_id,actor,member_id,'member');
+  PERFORM public.agore_remove_group_member(group_id,actor,new_member);
+  PERFORM public.agore_update_group_settings(group_id,actor,'Restored group',NULL,true,false);
+  RESET ROLE;
+
+  IF NOT EXISTS (SELECT 1 FROM public.conversation_members WHERE conversation_id=group_id AND user_id=new_member AND left_at IS NOT NULL)
+     OR (SELECT name FROM public.conversations WHERE id=group_id) <> 'Restored group' THEN
+    RAISE EXCEPTION 'active actor operations did not persist';
+  END IF;
+
+  -- An active ordinary member cannot gain admin authority.
+  SET LOCAL ROLE service_role;
+  BEGIN
+    PERFORM public.agore_update_group_member_role(group_id,member_id,actor,'member');
+    RAISE EXCEPTION 'ordinary member changed an admin role';
+  EXCEPTION WHEN SQLSTATE '42501' THEN
+    IF SQLERRM <> 'AGORE_GROUP_ADMIN_REQUIRED' THEN RAISE; END IF;
+  END;
+  RESET ROLE;
+
+  -- Preserve a non-admin's ability to withdraw from their own group.
+  UPDATE public.profiles SET account_status='disabled' WHERE id=member_id;
+  SET LOCAL ROLE service_role;
+  PERFORM public.agore_remove_group_member(group_id,member_id,member_id);
+  RESET ROLE;
+  IF NOT EXISTS (SELECT 1 FROM public.conversation_members WHERE conversation_id=group_id AND user_id=member_id AND left_at IS NOT NULL) THEN
+    RAISE EXCEPTION 'inactive member could not leave their own group';
+  END IF;
+
+  -- Function replacement must not grant any untrusted role direct RPC access.
+  FOREACH fn IN ARRAY ARRAY[
+    'public.agore_add_group_member(uuid,uuid,uuid)',
+    'public.agore_update_group_member_role(uuid,uuid,uuid,text)',
+    'public.agore_remove_group_member(uuid,uuid,uuid)',
+    'public.agore_update_group_settings(uuid,uuid,text,text,boolean,boolean)'
+  ] LOOP
+    IF has_function_privilege('anon',fn,'EXECUTE')
+       OR has_function_privilege('authenticated',fn,'EXECUTE')
+       OR NOT has_function_privilege('service_role',fn,'EXECUTE') THEN
+      RAISE EXCEPTION 'unexpected execute privileges: %',fn;
+    END IF;
+  END LOOP;
+END;
+$group_actor_status$;
+
+\echo 'SEC-08 privileged group actor-status regression tests passed'

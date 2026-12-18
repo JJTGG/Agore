@@ -350,7 +350,7 @@ export async function POST(
     callerMembership.role !== "admin"
   ) {
     return NextResponse.json(
-      { error: "Only group admins can add members." },
+      { error: "Only active group admins can add members." },
       { status: 403 },
     );
   }
@@ -606,7 +606,7 @@ export async function PATCH(
   if (error) {
     if (error.code === "42501") {
       return NextResponse.json(
-        { error: "Only group admins can change member roles." },
+        { error: "Only active group admins can change member roles." },
         { status: 403 },
       );
     }
@@ -689,7 +689,7 @@ export async function DELETE(
   if (error) {
     if (error.code === "42501") {
       return NextResponse.json(
-        { error: "Only group admins can remove other members." },
+        { error: "Only active group admins can remove other members." },
         { status: 403 },
       );
     }
