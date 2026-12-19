@@ -91,6 +91,30 @@ jobs:
             END IF;
           END $$;
           SQL
+      - name: Verify the actual compatibility probe against V0
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql "$db" -v ON_ERROR_STOP=1 -f tests/database/replay-shared-backend-phase.sql
+          psql "$db" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $
+          BEGIN
+            IF has_function_privilege('anon','public.agore_shared_backend_phase()','EXECUTE')
+               OR has_function_privilege('authenticated','public.agore_shared_backend_phase()','EXECUTE')
+               OR NOT has_function_privilege('service_role','public.agore_shared_backend_phase()','EXECUTE') THEN
+              RAISE EXCEPTION 'Unsafe phase probe permissions';
+            END IF;
+          END $;
+          SET ROLE service_role;
+          DO $
+          BEGIN
+            IF public.agore_shared_backend_phase() IS DISTINCT FROM 'legacy' THEN
+              RAISE EXCEPTION 'Expected legacy phase';
+            END IF;
+          END $;
+          RESET ROLE;
+          SQL
       - name: Apply pending V1 migrations to disposable database
         shell: bash
         run: |
@@ -140,6 +164,32 @@ jobs:
               RAISE EXCEPTION 'V1 feed, graph, or MFA contract missing';
             END IF;
           END $$;
+          SQL
+      - name: Verify the actual compatibility probe against V1
+        shell: bash
+        run: |
+          set -euo pipefail
+          db='postgresql://postgres:postgres@127.0.0.1:54322/postgres'
+          psql "$db" -v ON_ERROR_STOP=1 <<'SQL'
+          SET ROLE service_role;
+          DO $
+          BEGIN
+            IF public.agore_shared_backend_phase() IS DISTINCT FROM 'v1' THEN
+              RAISE EXCEPTION 'Expected V1 phase';
+            END IF;
+          END $;
+          RESET ROLE;
+          -- Inject an unsafe grant only inside a rollback-only local transaction.
+          BEGIN;
+          GRANT EXECUTE ON FUNCTION public.agore_create_follow(uuid,uuid) TO authenticated;
+          SET LOCAL ROLE service_role;
+          DO $
+          BEGIN
+            IF public.agore_shared_backend_phase() IS DISTINCT FROM 'transition' THEN
+              RAISE EXCEPTION 'Unsafe partial contract was not rejected';
+            END IF;
+          END $;
+          ROLLBACK;
           SQL
       - name: Stop disposable environment
         if: always()
