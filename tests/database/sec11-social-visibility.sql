@@ -174,5 +174,37 @@ RESET ROLE;
 DO $$ BEGIN
  IF has_function_privilege('anon','public.agore_feed_activity_page(text,integer,timestamptz,text,uuid)','EXECUTE') THEN RAISE EXCEPTION 'anon feed access leaked'; END IF;
 END $$;
+-- SEC-15 direct graph reads and viewer-scoped profile hydration.
+ALTER TABLE public.follows ENABLE ROW LEVEL SECURITY;
+CREATE POLICY follows_select_authenticated ON public.follows FOR SELECT TO authenticated USING(true);
+INSERT INTO public.follows VALUES
+ ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000004'),
+ ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000004'),
+ ('00000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000004'),
+ ('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000001'),
+ ('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000002');
+\ir ../../supabase/migrations/20261219120200_enforce_social_graph_visibility.sql
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',true);
+DO $$ BEGIN
+ IF (SELECT count(*) FROM public.follows)<>2 THEN RAISE EXCEPTION 'graph visibility leaked hidden relationships'; END IF;
+ IF (SELECT count(*) FROM public.follows WHERE following_id='00000000-0000-0000-0000-000000000004')<>1 THEN RAISE EXCEPTION 'viewer-specific follower count incorrect'; END IF;
+ IF (SELECT count(*) FROM public.agore_visible_social_profiles)<>2 OR NOT EXISTS(SELECT 1 FROM public.agore_visible_social_profiles WHERE id=auth.uid()) THEN
+  RAISE EXCEPTION 'social profiles visibility or self contract incorrect';
+ END IF;
+ IF EXISTS(SELECT 1 FROM public.agore_discoverable_profiles WHERE id=auth.uid()) THEN RAISE EXCEPTION 'discovery self exclusion regressed'; END IF;
+ IF (SELECT count(*) FROM public.agore_feed_activity_page('following',50))<>2 THEN RAISE EXCEPTION 'following feed regressed'; END IF;
+END $$;
+RESET ROLE;
+DELETE FROM public.blocks WHERE blocker_id='00000000-0000-0000-0000-000000000002';
+SET LOCAL ROLE authenticated;
+DO $$ BEGIN
+ IF (SELECT count(*) FROM public.follows)<>4 THEN RAISE EXCEPTION 'unblocking did not restore graph visibility'; END IF;
+ IF (SELECT count(*) FROM public.agore_visible_social_profiles)<>3 THEN RAISE EXCEPTION 'unblocking did not restore profile'; END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF has_table_privilege('anon','public.agore_visible_social_profiles','SELECT') OR has_table_privilege('authenticated','public.agore_visible_social_profiles','INSERT') THEN RAISE EXCEPTION 'social view grant leak'; END IF;
+END $$;
 ROLLBACK;
-\echo SEC-11/12 social visibility, interaction and feed regressions passed
+\echo SEC-11/12/15 visibility, interactions, feed and social graph regressions passed

@@ -235,3 +235,9 @@ References:
 - [Supabase Auth issue #2979 — no Management API fields or CLI config](https://github.com/supabase/auth/issues/2979)
 - [Supabase JavaScript SDK recovery-code API types](https://github.com/supabase/supabase-js/blob/master/packages/core/auth-js/src/lib/types.ts)
 - [Supabase backup sign-in options announcement](https://supabase.com/changelog/account-backup-sign-in) — applies to Supabase accounts, not customer-project Auth.
+
+## 13. Application security gate follow-up — 19 December 2026
+
+The development branch adds a restrictive data-plane MFA gate for application tables, Storage objects and Realtime messages. It checks the authenticated subject's verified-factor state and signed assurance level; missing/unknown assurance fails closed. This complements, rather than replaces, the proxy and privileged safeguards. PostgreSQL fixtures represent the Auth factor table and claims; actual Supabase Auth and Realtime integration remain unverified in an isolated environment. Existing signed URLs and connections are not asserted to be revoked immediately.
+
+The previously untracked HTTP rate limiter now has a forward corrective migration: it preserves the existing bucket limits, uses an atomic saturated counter, and revokes direct client access to its backing table. The migration is not a replacement for the original missing provenance and does not extend this HTTP limiter to all direct database mutations. It does **not** qualify recovery-specific user/code/network rate limiting, secret provisioning, session-bound grants, notification delivery, or replacement TOTP integration. Recovery remains disabled until those gates in sections 10–12 are met.

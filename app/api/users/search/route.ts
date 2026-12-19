@@ -1,16 +1,12 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { escapeLikePattern } from "@/lib/search/postgrest-like";
 
 const searchSchema = z.object({
   q: z.string().trim().min(2).max(50),
   limit: z.coerce.number().int().min(1).max(20).default(20),
 });
-
-function escapeSearchTerm(value: string) {
-  return value.replace(/[%_]/g, "\\$&");
-}
 
 export async function GET(request: Request) {
   const supabase = await createClient();
@@ -45,74 +41,24 @@ export async function GET(request: Request) {
     );
   }
 
-  const searchTerm = escapeSearchTerm(parsedQuery.data.q);
+  const searchTerm = escapeLikePattern(parsedQuery.data.q);
   const limit = parsedQuery.data.limit;
 
-  const admin = createAdminClient();
+  const usernameQuery = supabase
+    .from("agore_discoverable_profiles")
+    .select("id, display_name, username, bio, avatar_path, created_at")
+    .ilike("username", `${searchTerm}%`)
+    .order("username", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(limit);
 
-  const { data: blockRelationships, error: blockError } = await admin
-    .from("blocks")
-    .select("blocker_id, blocked_id")
-    .or(
-      `blocker_id.eq.${user.id},blocked_id.eq.${user.id}`,
-    );
-
-  if (blockError) {
-    console.error(
-      "Failed to load Agore block relationships for search:",
-      blockError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to search people." },
-      { status: 500 },
-    );
-  }
-
-  const blockedUserIds = new Set<string>([user.id]);
-
-  for (const relationship of blockRelationships ?? []) {
-    blockedUserIds.add(relationship.blocker_id);
-    blockedUserIds.add(relationship.blocked_id);
-  }
-
-  const excludedUserIds = Array.from(blockedUserIds);
-
-  const excludeFromQuery = <T extends { not: Function }>(query: T) => {
-    if (excludedUserIds.length === 0) {
-      return query;
-    }
-
-    return query.not(
-      "id",
-      "in",
-      `(${excludedUserIds.join(",")})`,
-    );
-  };
-
-  const usernameQuery = excludeFromQuery(
-    supabase
-      .from("profiles")
-      .select(
-        "id, display_name, username, bio, avatar_path, created_at",
-      )
-      .eq("account_status", "active")
-      .ilike("username", `${searchTerm}%`)
-      .order("username", { ascending: true })
-      .limit(limit),
-  );
-
-  const displayNameQuery = excludeFromQuery(
-    supabase
-      .from("profiles")
-      .select(
-        "id, display_name, username, bio, avatar_path, created_at",
-      )
-      .eq("account_status", "active")
-      .ilike("display_name", `%${searchTerm}%`)
-      .order("display_name", { ascending: true })
-      .limit(limit),
-  );
+  const displayNameQuery = supabase
+    .from("agore_discoverable_profiles")
+    .select("id, display_name, username, bio, avatar_path, created_at")
+    .ilike("display_name", `%${searchTerm}%`)
+    .order("display_name", { ascending: true })
+    .order("id", { ascending: true })
+    .limit(limit);
 
   const [usernameResult, displayNameResult] = await Promise.all([
     usernameQuery,

@@ -87,5 +87,56 @@ RESET ROLE;
 DO $assert$ BEGIN
  IF has_function_privilege('anon','private.agore_session_satisfies_mfa()','EXECUTE') THEN RAISE EXCEPTION 'anon MFA lookup leak'; END IF;
 END $assert$;
+-- SEC-14: the existing counter must be preserved, but not client writable.
+CREATE TABLE private.agore_rate_limits (
+ user_id uuid NOT NULL, bucket text NOT NULL, window_started_at timestamptz NOT NULL,
+ hits integer NOT NULL DEFAULT 0 CHECK(hits>=0), PRIMARY KEY(user_id,bucket)
+);
+GRANT ALL ON private.agore_rate_limits TO authenticated;
+INSERT INTO private.agore_rate_limits VALUES (
+ '00000000-0000-0000-0000-000000000002','onboarding',now()-interval '2 hours',3
+);
+\ir ../../supabase/migrations/20261219120100_reconcile_atomic_rate_limiter.sql
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000002',true);
+SELECT set_config('request.jwt.claims','{"aal":"aal1"}',true);
+DO $rate$
+DECLARE result record; i integer;
+BEGIN
+ FOR i IN 1..4 LOOP
+  SELECT * INTO result FROM public.agore_rate_limit('onboarding');
+  IF result.allowed IS DISTINCT FROM (i<=3) OR result.remaining<>greatest(3-i,0)
+     OR result.limit_count<>3 OR result.retry_after_seconds NOT BETWEEN 1 AND 3600
+  THEN RAISE EXCEPTION 'bad rate limit result at hit %: %', i,result; END IF;
+ END LOOP;
+ BEGIN
+  UPDATE private.agore_rate_limits SET hits=0;
+  RAISE EXCEPTION 'client counter update succeeded';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN
+  PERFORM public.agore_rate_limit('unknown');
+  RAISE EXCEPTION 'unknown bucket accepted';
+ EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
+END
+$rate$;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000003',true);
+DO $rate$ BEGIN
+ IF NOT (SELECT allowed FROM public.agore_rate_limit('onboarding')) THEN RAISE EXCEPTION 'cross-account bucket interference'; END IF;
+END $rate$;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',true);
+DO $rate$ BEGIN
+ BEGIN
+  PERFORM public.agore_rate_limit('onboarding');
+  RAISE EXCEPTION 'AAL1 enrolled account accessed limiter';
+ EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $rate$;
+RESET ROLE;
+DO $rate$ BEGIN
+ IF has_function_privilege('anon','public.agore_rate_limit(text)','EXECUTE') OR
+    has_any_column_privilege('authenticated','private.agore_rate_limits','SELECT,INSERT,UPDATE')
+ THEN RAISE EXCEPTION 'limiter grant leak'; END IF;
+ IF (SELECT hits FROM private.agore_rate_limits WHERE user_id='00000000-0000-0000-0000-000000000002' AND bucket='onboarding')<>4
+ THEN RAISE EXCEPTION 'counter did not preserve saturated count'; END IF;
+END $rate$;
 ROLLBACK;
-\echo SEC-13 data-plane MFA regressions passed
+\echo SEC-13/14 data-plane MFA and atomic rate limiter regressions passed

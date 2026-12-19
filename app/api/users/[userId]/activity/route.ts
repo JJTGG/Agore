@@ -69,11 +69,6 @@ type CommentRow = {
   deleted_at: string | null;
 };
 
-type BlockRow = {
-  blocker_id: string;
-  blocked_id: string;
-};
-
 type PublicProfile = {
   id: string;
   username: string;
@@ -223,24 +218,13 @@ export async function GET(
 
   const [
     profileResult,
-    blockResult,
     settingsResult,
   ] = await Promise.all([
-    admin
-      .from("profiles")
-      .select(
-        "id, username, display_name, avatar_path, account_status",
-      )
+    supabase
+      .from("agore_visible_social_profiles")
+      .select("id, username, display_name, avatar_path, account_status")
       .eq("id", activityOwnerId)
-      .eq("account_status", "active")
       .maybeSingle(),
-
-    admin
-      .from("blocks")
-      .select("blocker_id, blocked_id")
-      .or(
-        `blocker_id.eq.${viewerId},blocked_id.eq.${viewerId}`,
-      ),
 
     admin
       .from("user_settings")
@@ -251,14 +235,12 @@ export async function GET(
 
   if (
     profileResult.error ||
-    blockResult.error ||
     settingsResult.error
   ) {
     console.error(
       "Failed to resolve Agore activity access:",
       {
         profileError: profileResult.error,
-        blockError: blockResult.error,
         settingsError: settingsResult.error,
       },
     );
@@ -270,30 +252,6 @@ export async function GET(
   }
 
   if (!profileResult.data) {
-    return privateJson(
-      { error: "Profile not found." },
-      404,
-    );
-  }
-
-  const blockedUserIds = new Set<string>();
-
-  for (
-    const relationship of
-      (blockResult.data ?? []) as BlockRow[]
-  ) {
-    blockedUserIds.add(
-      relationship.blocker_id === viewerId
-        ? relationship.blocked_id
-        : relationship.blocker_id,
-    );
-  }
-
-  const hasBlockingRelationship =
-    !isOwner &&
-    blockedUserIds.has(activityOwnerId);
-
-  if (hasBlockingRelationship) {
     return privateJson(
       { error: "Profile not found." },
       404,
@@ -435,7 +393,7 @@ export async function GET(
     followProfilesResult,
   ] = await Promise.all([
     postIds.length > 0
-      ? admin
+      ? supabase
           .from("posts")
           .select(`
             id,
@@ -458,7 +416,7 @@ export async function GET(
         }),
 
     commentIds.length > 0
-      ? admin
+      ? supabase
           .from("comments")
           .select(
             "id, post_id, author_id, deleted_at",
@@ -471,8 +429,8 @@ export async function GET(
         }),
 
     followTargetIds.length > 0
-      ? admin
-          .from("profiles")
+      ? supabase
+          .from("agore_visible_social_profiles")
           .select(
             "id, username, display_name, avatar_path, account_status",
           )
@@ -518,8 +476,7 @@ export async function GET(
 
     if (
       !author ||
-      author.account_status !== "active" ||
-      blockedUserIds.has(author.id)
+      author.account_status !== "active"
     ) {
       continue;
     }
@@ -551,9 +508,7 @@ export async function GET(
     const profile of
       (followProfilesResult.data ?? []) as unknown as ProfileRow[]
   ) {
-    if (!blockedUserIds.has(profile.id)) {
-      activeFollowProfiles.set(profile.id, profile);
-    }
+    activeFollowProfiles.set(profile.id, profile);
   }
 
   const activity = [];

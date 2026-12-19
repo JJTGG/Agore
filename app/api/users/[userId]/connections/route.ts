@@ -68,7 +68,7 @@ export async function GET(
   _: Request,
   context: RouteContext,
 ) {
-  const { user } =
+  const { user, supabase } =
     await getAuthenticatedUser();
 
   if (!user) {
@@ -136,7 +136,7 @@ export async function GET(
       )
       .limit(1),
 
-    admin
+    supabase
       .from("follows")
       .select(
         relationshipSelect,
@@ -151,9 +151,11 @@ export async function GET(
           ascending: false,
         },
       )
-      .limit(200),
+      .order("follower_id", { ascending: true })
+      .order("following_id", { ascending: true })
+      .limit(100),
 
-    admin
+    supabase
       .from("follows")
       .select(
         relationshipSelect,
@@ -168,7 +170,9 @@ export async function GET(
           ascending: false,
         },
       )
-      .limit(200),
+      .order("follower_id", { ascending: true })
+      .order("following_id", { ascending: true })
+      .limit(100),
   ]);
 
   if (
@@ -294,77 +298,17 @@ export async function GET(
     });
   }
 
-  const [
-    profilesResult,
-    viewerBlocksResult,
-  ] = await Promise.all([
-    admin
-      .from("profiles")
-      .select(
-        "id, display_name, username, avatar_path, account_status",
-      )
-      .in(
-        "id",
-        connectionIds,
-      )
-      .eq(
-        "account_status",
-        "active",
-      ),
+  const profilesResult = await supabase
+    .from("agore_visible_social_profiles")
+    .select("id, display_name, username, avatar_path, account_status")
+    .in("id", connectionIds);
 
-    admin
-      .from("blocks")
-      .select(
-        "blocker_id, blocked_id",
-      )
-      .or(
-        `blocker_id.eq.${user.id},blocked_id.eq.${user.id}`,
-      ),
-  ]);
-
-  if (
-    profilesResult.error ||
-    viewerBlocksResult.error
-  ) {
-    console.error(
-      "Failed to resolve Agore visible profile connections:",
-      {
-        profilesError:
-          profilesResult.error,
-        viewerBlocksError:
-          viewerBlocksResult.error,
-      },
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          "Unable to load profile connections.",
-      },
-      {
-        status: 500,
-      },
-    );
+  if (profilesResult.error) {
+    console.error("Failed to resolve Agore visible profile connections:", profilesResult.error);
+    return NextResponse.json({ error: "Unable to load profile connections." }, { status: 500 });
   }
 
-  const profiles =
-    (profilesResult.data ??
-      []) as ProfileRow[];
-
-  const viewerBlockRows =
-    (viewerBlocksResult.data ??
-      []) as BlockRow[];
-
-  const blockedConnectionIds =
-    new Set(
-      viewerBlockRows.map(
-        (relationship) =>
-          relationship.blocker_id ===
-          user.id
-            ? relationship.blocked_id
-            : relationship.blocker_id,
-      ),
-    );
+  const profiles = (profilesResult.data ?? []) as ProfileRow[];
 
   const profileMap =
     new Map(
@@ -396,10 +340,7 @@ export async function GET(
           );
 
         if (
-          !connection ||
-          blockedConnectionIds.has(
-            connectionId,
-          )
+          !connection
         ) {
           return null;
         }
