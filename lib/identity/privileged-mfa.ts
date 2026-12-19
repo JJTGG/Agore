@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSharedBackendPhase } from "@/lib/compatibility/contract";
 import type { createClient } from "@/lib/supabase/server";
 import { hasVerifiedTotpFactor } from "@/lib/identity/account-policy";
 import { evaluatePrivilegedMfa } from "@/lib/identity/privileged-mfa-policy";
@@ -28,6 +29,9 @@ export async function verifyPrivilegedMfa(
   supabase: ServerSupabaseClient,
   surface: "administrative" | "Founder tools" | "support operations",
 ): Promise<PrivilegedMfaResult> {
+  const phase = await getSharedBackendPhase();
+  if (phase === "legacy") return { ok: true };
+  if (phase !== "v1") return failure(503, "ADMIN_MFA_UNAVAILABLE", "Account security upgrade is in progress.");
   const decision = await evaluatePrivilegedMfa(
     async () => {
       const { data, error } = await supabase.auth.mfa.listFactors();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   KeyRound,
@@ -21,6 +21,15 @@ const supabase = createClient();
 export default function LoginSecuritySection({
   accountEmail,
 }: LoginSecuritySectionProps) {
+  const [contractReady, setContractReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    fetch("/api/release/contract", { cache: "no-store" })
+      .then(async (res) => res.ok ? res.json() : null)
+      .then((data) => { if (active) setContractReady(data?.phase === "v1"); })
+      .catch(() => { if (active) setContractReady(false); });
+    return () => { active = false; };
+  }, []);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -162,7 +171,7 @@ export default function LoginSecuritySection({
         </div>
       </div>
 
-      <MfaSection />
+      {contractReady ? <MfaSection /> : <p className="mt-4 text-sm text-[var(--muted)]">Authenticator enrollment will be available after the secure database upgrade.</p>}
 
       {success ? (
         <div

@@ -7,6 +7,7 @@ on:
       - JJTGG-patch-1
       - JJTGG-patch-2
       - JJTGG-patch-3
+      - agore-compatibility-release
   pull_request:
     branches:
       - main
@@ -129,6 +130,13 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/agore_ci
         run: ./scripts/test-database-security.sh
+
+      - name: Test shared-backend contract classification
+        env:
+          PGPASSWORD: postgres
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres agore_compat_ci
+          psql 'postgresql://postgres:postgres@127.0.0.1:5432/agore_compat_ci' -v ON_ERROR_STOP=1 -f tests/database/compatibility-phase.sql
 
       - name: Check TypeScript
         run: npm run typecheck
