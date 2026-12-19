@@ -1,0 +1,127 @@
+name: Agoré isolated migration replay
+
+on:
+  push:
+    branches:
+      - agore-compatibility-preflight
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agore-compatibility-replay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    name: Replay V0 and upgrade to V1 (local Supabase)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3
+        with:
+          version: 3.6.0
+      - name: Prepare isolated V0 migration inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          # No linked project, remote URL, or credentials are used in this job.
+          supabase init
+          python3 - <<'PY'
+          import pathlib, re
+          p = pathlib.Path("supabase/config.toml")
+          s = p.read_text()
+          s, n = re.subn(r"(?m)^major_version\s*=\s*\d+\s*$", "major_version = 17", s)
+          if n != 1:
+              raise SystemExit("Could not identify the local PostgreSQL major version")
+          p.write_text(s)
+          PY
+          pending="$RUNNER_TEMP/agore-pending"
+          mkdir -p "$pending"
+          count=0
+          for path in supabase/migrations/*.sql; do
+            version="$(basename "$path" | cut -d_ -f1)"
+            if [[ "$version" > "20261213182131" ]]; then
+              mv -- "$path" "$pending/"
+              count=$((count+1))
+            fi
+          done
+          test "$count" = 25
+          test "$(find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')" = 48
+      - name: Start disposable Supabase and replay historical migrations
+        run: supabase start
+      - name: Verify V0 boundary before upgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF (SELECT count(*) FROM supabase_migrations.schema_migrations) <> 48 THEN
+              RAISE EXCEPTION 'V0 migration inventory incomplete';
+            END IF;
+            IF to_regclass('public.conversation_calls') IS NULL
+               OR NOT has_table_privilege('authenticated','public.follows','INSERT')
+               OR NOT has_table_privilege('authenticated','public.blocks','DELETE')
+               OR NOT has_column_privilege('authenticated','public.profiles','updated_at','UPDATE') THEN
+              RAISE EXCEPTION 'V0 replay does not match the expected pre-upgrade boundary';
+            END IF;
+          END $$;
+          SQL
+      - name: Apply pending V1 migrations to disposable database
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv -- "$RUNNER_TEMP"/agore-pending/*.sql supabase/migrations/
+          supabase migration up --local
+      - name: Verify V1 security and migration boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            fn text;
+          BEGIN
+            IF (SELECT count(*) FROM supabase_migrations.schema_migrations) <> 73 THEN
+              RAISE EXCEPTION 'V1 migration inventory incomplete';
+            END IF;
+            IF has_table_privilege('authenticated','public.follows','INSERT')
+               OR has_table_privilege('authenticated','public.follows','DELETE')
+               OR has_table_privilege('authenticated','public.blocks','DELETE')
+               OR has_column_privilege('authenticated','public.profiles','updated_at','UPDATE') THEN
+              RAISE EXCEPTION 'A legacy write privilege remains exposed';
+            END IF;
+            FOREACH fn IN ARRAY ARRAY[
+              'public.agore_create_follow(uuid,uuid)',
+              'public.agore_remove_follow(uuid,uuid)',
+              'public.agore_block_user(uuid,uuid)',
+              'public.agore_unblock_user(uuid,uuid)',
+              'public.agore_create_group(uuid,text,text,uuid[])',
+              'public.agore_create_direct_conversation(uuid,uuid)'
+            ] LOOP
+              IF to_regprocedure(fn) IS NULL
+                 OR NOT has_function_privilege('service_role',fn,'EXECUTE')
+                 OR has_function_privilege('authenticated',fn,'EXECUTE')
+                 OR has_function_privilege('anon',fn,'EXECUTE') THEN
+                RAISE EXCEPTION 'Unexpected RPC security boundary: %', fn;
+              END IF;
+            END LOOP;
+            IF to_regprocedure('public.agore_feed_activity_page(text,integer,timestamptz,text,uuid)') IS NULL
+               OR to_regprocedure('public.agore_connection_page(uuid,text,integer,timestamptz,uuid)') IS NULL
+               OR NOT EXISTS (
+                  SELECT 1 FROM pg_policies
+                  WHERE schemaname = 'public' AND tablename = 'profiles'
+                    AND policyname = 'agore_require_session_mfa' AND permissive = 'RESTRICTIVE'
+                ) THEN
+              RAISE EXCEPTION 'V1 feed, graph, or MFA contract missing';
+            END IF;
+          END $$;
+          SQL
+      - name: Stop disposable environment
+        if: always()
+        run: supabase stop --no-backup
