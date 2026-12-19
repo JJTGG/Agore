@@ -206,5 +206,31 @@ RESET ROLE;
 DO $$ BEGIN
  IF has_table_privilege('anon','public.agore_visible_social_profiles','SELECT') OR has_table_privilege('authenticated','public.agore_visible_social_profiles','INSERT') THEN RAISE EXCEPTION 'social view grant leak'; END IF;
 END $$;
+ALTER TABLE public.follows ADD COLUMN created_at timestamptz NOT NULL DEFAULT '2026-12-19 01:00:00.123456+00';
+\ir ../../supabase/migrations/20261219120500_paginate_visible_social_connections.sql
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000004',true);
+DO $$ DECLARE first_row record; second_row record; third_row record; BEGIN
+ IF (SELECT count(*) FROM public.agore_connection_page(auth.uid(),'followers',50))<>3 THEN RAISE EXCEPTION 'visible follower total incorrect'; END IF;
+ IF (SELECT count(*) FROM public.agore_connection_page(auth.uid(),'following',50))<>2 THEN RAISE EXCEPTION 'visible following total incorrect'; END IF;
+ SELECT * INTO first_row FROM public.agore_connection_page(auth.uid(),'followers',1) LIMIT 1;
+ SELECT * INTO second_row FROM public.agore_connection_page(auth.uid(),'followers',1,first_row.created_at,first_row.id) LIMIT 1;
+ SELECT * INTO third_row FROM public.agore_connection_page(auth.uid(),'followers',1,second_row.created_at,second_row.id) LIMIT 1;
+ IF first_row.id<>'00000000-0000-0000-0000-000000000003' OR second_row.id<>'00000000-0000-0000-0000-000000000002'
+ OR third_row.id<>'00000000-0000-0000-0000-000000000001'
+ OR third_row.created_at<>'2026-12-19 01:00:00.123456+00'
+ OR EXISTS(SELECT 1 FROM public.agore_connection_page(auth.uid(),'followers',1,third_row.created_at,third_row.id))
+ THEN RAISE EXCEPTION 'connection cursor skipped/duplicated tied records'; END IF;
+END $$;
+SELECT public.sec12_expect_rejection($q$SELECT * FROM public.agore_connection_page(auth.uid(),'unknown',10)$q$,'22023');
+SELECT public.sec12_expect_rejection($q$SELECT * FROM public.agore_connection_page(auth.uid(),'followers',10,now())$q$,'22023');
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',true);
+DO $$ BEGIN
+ IF (SELECT count(*) FROM public.agore_connection_page('00000000-0000-0000-0000-000000000004','followers',50))<>2 THEN RAISE EXCEPTION 'viewer-blocked connection leaked'; END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF has_function_privilege('anon','public.agore_connection_page(uuid,text,integer,timestamptz,uuid)','EXECUTE') THEN RAISE EXCEPTION 'anonymous graph access'; END IF;
+END $$;
 ROLLBACK;
-\echo SEC-11/12/15 visibility, interactions, feed and social graph regressions passed
+\echo SEC-11/12/15/18 social visibility and pagination regressions passed
