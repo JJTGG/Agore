@@ -37,15 +37,21 @@ jobs:
           mkdir -p "$workdir/supabase/migrations"
           cp supabase/migrations/*.sql "$workdir/supabase/migrations/"
           cd "$workdir"
-          test -f supabase/config.toml || { find . -maxdepth 3 -type f | sort; exit 1; }
           python3 - <<'PY'
           import pathlib, re
-          p = pathlib.Path("supabase/config.toml")
-          s = p.read_text()
-          s, n = re.subn(r"(?m)^major_version\s*=\s*\d+\s*$", "major_version = 17", s)
-          if n != 1:
-              raise SystemExit("Could not identify the local PostgreSQL major version")
-          p.write_text(s)
+          toml = pathlib.Path("supabase/config.toml")
+          jsonc = pathlib.Path("supabase/config.jsonc")
+          if toml.exists():
+              s, n = re.subn(r"(?m)^major_version\s*=\s*\d+\s*$", "major_version = 17", toml.read_text())
+              if n == 1:
+                  toml.write_text(s)
+          elif jsonc.exists():
+              s, n = re.subn(r'("(?:major_version|majorVersion)"\s*:\s*)\d+', r'\g<1>17', jsonc.read_text())
+              if n == 1:
+                  jsonc.write_text(s)
+          else:
+              raise SystemExit("Local CLI did not generate a recognized configuration")
+          # The actual running PostgreSQL major is asserted below.
           PY
           pending="$RUNNER_TEMP/agore-pending"
           mkdir -p "$pending"
@@ -60,7 +66,7 @@ jobs:
           test "$count" = 25
           test "$(find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')" = 48
       - name: Start disposable Supabase and replay historical migrations
-        run: supabase start
+        run: supabase start --workdir "$SUPABASE_WORKDIR"
       - name: Verify V0 boundary before upgrade
         shell: bash
         run: |
@@ -68,6 +74,9 @@ jobs:
           psql 'postgresql://postgres:postgres@127.0.0.1:54322/postgres' -v ON_ERROR_STOP=1 <<'SQL'
           DO $$
           BEGIN
+            IF current_setting('server_version_num')::integer / 10000 <> 17 THEN
+              RAISE EXCEPTION 'Expected PostgreSQL major 17';
+            END IF;
             IF (SELECT count(*) FROM supabase_migrations.schema_migrations) <> 48 THEN
               RAISE EXCEPTION 'V0 migration inventory incomplete';
             END IF;
@@ -84,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           mv -- "$RUNNER_TEMP"/agore-pending/*.sql "$SUPABASE_WORKDIR/supabase/migrations/"
-          supabase migration up --local
+          supabase migration up --local --workdir "$SUPABASE_WORKDIR"
       - name: Verify V1 security and migration boundaries
         shell: bash
         run: |
@@ -131,4 +140,4 @@ jobs:
           SQL
       - name: Stop disposable environment
         if: always()
-        run: supabase stop --no-backup
+        run: supabase stop --no-backup --workdir "$SUPABASE_WORKDIR"
