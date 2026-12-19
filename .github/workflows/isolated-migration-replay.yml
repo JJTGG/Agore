@@ -30,7 +30,14 @@ jobs:
         run: |
           set -euo pipefail
           # No linked project, remote URL, or credentials are used in this job.
-          supabase init
+          workdir="$RUNNER_TEMP/agore-local"
+          mkdir -p "$workdir"
+          supabase init --workdir "$workdir"
+          echo "SUPABASE_WORKDIR=$workdir" >> "$GITHUB_ENV"
+          mkdir -p "$workdir/supabase/migrations"
+          cp supabase/migrations/*.sql "$workdir/supabase/migrations/"
+          cd "$workdir"
+          test -f supabase/config.toml || { find . -maxdepth 3 -type f | sort; exit 1; }
           python3 - <<'PY'
           import pathlib, re
           p = pathlib.Path("supabase/config.toml")
@@ -76,7 +83,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mv -- "$RUNNER_TEMP"/agore-pending/*.sql supabase/migrations/
+          mv -- "$RUNNER_TEMP"/agore-pending/*.sql "$SUPABASE_WORKDIR/supabase/migrations/"
           supabase migration up --local
       - name: Verify V1 security and migration boundaries
         shell: bash
