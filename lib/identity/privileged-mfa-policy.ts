@@ -35,3 +35,30 @@ export function assessPrivilegedMfa(
 
   return null;
 }
+
+/** Separate provider lookups from the policy so the real two-step flow is testable.
+ * A verified factor is necessary, never sufficient, to authorize privileged access.
+ */
+export async function evaluatePrivilegedMfa(
+  lookupFactors: () => Promise<{ hasVerifiedTotp: boolean; failed: boolean }>,
+  lookupAssurance: () => Promise<{ currentLevel?: string | null; failed: boolean }>,
+): Promise<PrivilegedMfaFailure | null> {
+  try {
+    const factors = await lookupFactors();
+    if (factors.failed || !factors.hasVerifiedTotp) {
+      return assessPrivilegedMfa({
+        factorLookupFailed: factors.failed,
+        hasVerifiedTotp: factors.hasVerifiedTotp,
+      });
+    }
+
+    const assurance = await lookupAssurance();
+    return assessPrivilegedMfa({
+      hasVerifiedTotp: true,
+      assuranceLookupFailed: assurance.failed,
+      currentLevel: assurance.currentLevel,
+    });
+  } catch {
+    return { status: 503, code: "ADMIN_MFA_UNAVAILABLE" };
+  }
+}
