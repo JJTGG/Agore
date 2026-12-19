@@ -1,0 +1,61 @@
+name: Agore encrypted recovery
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_private_destination:
+        description: "Confirm you have retained the passphrase independently and approve the encrypted private artifact"
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: agore-recovery
+  cancel-in-progress: false
+jobs:
+  capture:
+    if: github.repository == 'JJTGG/Agore-Recovery' && github.event.repository.private && github.ref == 'refs/heads/main' && inputs.confirm_private_destination
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: 3.6.0
+      - name: Capture, encrypt and verify
+        env:
+          AGORE_BACKUP_DB_URL: ${{ secrets.AGORE_BACKUP_DB_URL }}
+          AGORE_STORAGE_SERVICE_KEY: ${{ secrets.AGORE_STORAGE_SERVICE_KEY }}
+          AGORE_BACKUP_PASSPHRASE: ${{ secrets.AGORE_BACKUP_PASSPHRASE }}
+        run: bash scripts/capture.sh
+      - name: Retain ciphertext only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: agore-recovery-encrypted
+          path: |
+            ${{ runner.temp }}/agore-encrypted/agore-recovery.tar.gpg
+            ${{ runner.temp }}/agore-encrypted/agore-recovery.tar.gpg.sha256
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+  restore:
+    needs: capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: 3.6.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: agore-recovery-encrypted
+          path: ${{ runner.temp }}/agore-encrypted
+      - name: Restore into network-isolated disposable database
+        env:
+          AGORE_BACKUP_PASSPHRASE: ${{ secrets.AGORE_BACKUP_PASSPHRASE }}
+        run: bash scripts/restore-check.sh

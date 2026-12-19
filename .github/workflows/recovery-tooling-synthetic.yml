@@ -1,0 +1,22 @@
+name: Cloud recovery tooling (synthetic only)
+on:
+  push:
+    branches:
+      - agore-cloud-recovery-tooling
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Validate scripts and synthetic encryption round trip
+        working-directory: tests/recovery-tooling
+        run: |
+          set -euo pipefail
+          bash -n scripts/capture.sh
+          bash -n scripts/restore-check.sh
+          python3 -m unittest discover -s tests -v
