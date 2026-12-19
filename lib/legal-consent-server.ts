@@ -8,7 +8,7 @@ import {
 } from "node:crypto";
 
 import { createAdminClient } from "@/lib/supabase/admin";
-import { assessV1AgeEligibility } from "@/lib/identity/account-policy";
+import { assessV1AgeEligibility, preserveRecordedAgeAssurance } from "@/lib/identity/account-policy";
 
 export const LEGAL_DOCUMENT_VERSION = "2026-10-26-r2";
 export const LEGAL_CONSENT_COOKIE = "agore_legal_consent";
@@ -280,7 +280,7 @@ export async function recordLegalConsentForUser({
   }
 
   const recordedAt = new Date().toISOString();
-  const ageAssurance = claims.version === 2
+  const proposedAgeAssurance = claims.version === 2
     ? {
         cohort: claims.ageCohort,
         transition_date: claims.ageTransitionDate,
@@ -297,6 +297,15 @@ export async function recordLegalConsentForUser({
         assurance_level: "self_attested",
         recorded_at: recordedAt,
       };
+
+  const ageAssurance = preserveRecordedAgeAssurance(appMetadata, proposedAgeAssurance);
+  if (!ageAssurance) {
+    return {
+      ok: false,
+      status: 403,
+      reason: "The signup acknowledgement conflicts with the account's recorded age eligibility.",
+    };
+  }
 
   const acceptance = {
     token_id: claims.nonce,

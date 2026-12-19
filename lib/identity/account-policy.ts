@@ -291,3 +291,34 @@ export const TEEN_FEATURE_ACCESS = {
   paidStickers: false,
   liveHosting: false,
 } as const;
+
+/**
+ * Signup consent is not a self-service age-correction mechanism. Preserve the
+ * initial authenticated assurance record; a teen's transition is derived
+ * from its stored date, never from a new user-supplied birth date.
+ */
+export function preserveRecordedAgeAssurance(
+  appMetadata: Record<string, unknown>,
+  proposed: Record<string, unknown>,
+  today = new Date(),
+): Record<string, unknown> | null {
+  const proposedCohort = resolveAgeCohortFromAppMetadata(
+    { agore_age_assurance: proposed }, today,
+  );
+  if (!proposedCohort) return null;
+
+  if (!Object.prototype.hasOwnProperty.call(appMetadata, "agore_age_assurance")) {
+    return proposed;
+  }
+  const stored = appMetadata.agore_age_assurance;
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) return null;
+
+  const storedRecord = stored as Record<string, unknown>;
+  const storedCohort = resolveAgeCohortFromAppMetadata(
+    { agore_age_assurance: storedRecord }, today,
+  );
+  if (!storedCohort || storedCohort !== proposedCohort) return null;
+  if (storedCohort === "teen" && storedRecord.transition_date !== proposed.transition_date) return null;
+
+  return storedRecord;
+}

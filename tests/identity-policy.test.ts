@@ -7,6 +7,7 @@ import {
   isValidCountryCode,
   resolveAgeCohort,
   resolveAgeCohortFromAppMetadata,
+  preserveRecordedAgeAssurance,
   requiresMfaChallenge,
   hasVerifiedTotpFactor,
   getSafeAuthReturnPath,
@@ -232,4 +233,23 @@ test("requires at least one verified TOTP factor for privileged access", () => {
     ]),
     true,
   );
+});
+
+test("a second consent token cannot change an existing teen cohort or birthday boundary", () => {
+  const teen = { cohort: "teen", transition_date: "2027-12-14", country_code: "NG" };
+  const adult = { cohort: "adult", transition_date: null };
+  const metadata = { agore_age_assurance: teen };
+  assert.equal(preserveRecordedAgeAssurance({}, teen, today), teen);
+  assert.equal(preserveRecordedAgeAssurance(metadata, adult, today), null);
+  assert.equal(preserveRecordedAgeAssurance(metadata, { ...teen, transition_date: "2027-01-01" }, today), null);
+  assert.equal(preserveRecordedAgeAssurance(metadata, { ...teen, country_code: "GB" }, today), teen);
+  assert.equal(preserveRecordedAgeAssurance(metadata, adult, new Date("2027-12-14T00:00:00Z")), teen);
+});
+
+test("malformed stored age assurance is not replaced by a signup token", () => {
+  const adult = { cohort: "adult", transition_date: null };
+  for (const stored of [null, {}, "adult", { cohort: "teen", transition_date: "2027-02-30" }]) {
+    assert.equal(preserveRecordedAgeAssurance({ agore_age_assurance: stored }, adult, today), null);
+  }
+  assert.equal(preserveRecordedAgeAssurance({}, { cohort: "adult", transition_date: "2027-12-14" }, today), null);
 });

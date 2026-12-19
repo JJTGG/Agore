@@ -138,5 +138,27 @@ DO $rate$ BEGIN
  IF (SELECT hits FROM private.agore_rate_limits WHERE user_id='00000000-0000-0000-0000-000000000002' AND bucket='onboarding')<>4
  THEN RAISE EXCEPTION 'counter did not preserve saturated count'; END IF;
 END $rate$;
+-- SEC-16: Auth metadata trigger models the provider's atomic row update.
+DROP TABLE IF EXISTS auth.users CASCADE;
+CREATE TABLE auth.users(id uuid PRIMARY KEY, raw_app_meta_data jsonb);
+INSERT INTO auth.users VALUES ('00000000-0000-0000-0000-000000000001','{}');
+\ir ../../supabase/migrations/20261219120300_preserve_recorded_age_assurance.sql
+UPDATE auth.users SET raw_app_meta_data='{"agore_age_assurance":{"cohort":"teen","transition_date":"2027-12-19"}}';
+UPDATE auth.users SET raw_app_meta_data=raw_app_meta_data || '{"provider":"email"}';
+DO $age$
+BEGIN
+ BEGIN
+  UPDATE auth.users SET raw_app_meta_data='{"agore_age_assurance":{"cohort":"adult","transition_date":null}}';
+  RAISE EXCEPTION 'conflicting age assurance overwritten';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE auth.users SET raw_app_meta_data=raw_app_meta_data-'agore_age_assurance';
+  RAISE EXCEPTION 'age record removed';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ IF (SELECT raw_app_meta_data->'agore_age_assurance'->>'cohort' FROM auth.users)<>'teen'
+ OR (SELECT raw_app_meta_data->>'provider' FROM auth.users)<>'email' THEN
+  RAISE EXCEPTION 'age guard did not preserve legitimate metadata changes';
+ END IF;
+END $age$;
 ROLLBACK;
-\echo SEC-13/14 data-plane MFA and atomic rate limiter regressions passed
+\echo SEC-13/14/16 MFA, rate limiting and age assurance regressions passed
