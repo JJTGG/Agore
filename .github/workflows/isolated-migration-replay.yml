@@ -67,7 +67,7 @@ jobs:
           test "$(find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')" = 48
           # Only the runner-local copy receives catalog-reconstructed fixtures.
           cp "$GITHUB_WORKSPACE"/tests/database/replay-overlays/*.sql supabase/migrations/
-          test "$(find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')" = 50
+          test "$(find supabase/migrations -maxdepth 1 -name '*.sql' | wc -l | tr -d ' ')" = 51
       - name: Start disposable Supabase and replay historical migrations
         run: supabase start --workdir "$SUPABASE_WORKDIR"
       - name: Verify V0 boundary before upgrade
@@ -80,7 +80,7 @@ jobs:
             IF current_setting('server_version_num')::integer / 10000 <> 17 THEN
               RAISE EXCEPTION 'Expected PostgreSQL major 17';
             END IF;
-            IF (SELECT count(*) FROM supabase_migrations.schema_migrations) <> 50 THEN
+            IF (SELECT count(*) FROM supabase_migrations.schema_migrations) <> 51 THEN
               RAISE EXCEPTION 'V0 migration inventory incomplete';
             END IF;
             IF to_regclass('public.conversation_calls') IS NULL
@@ -106,7 +106,7 @@ jobs:
           DECLARE
             fn text;
           BEGIN
-            IF (SELECT count(*) FROM supabase_migrations.schema_migrations) <> 75 THEN
+            IF (SELECT count(*) FROM supabase_migrations.schema_migrations) <> 76 THEN
               RAISE EXCEPTION 'V1 migration inventory incomplete';
             END IF;
             IF has_table_privilege('authenticated','public.follows','INSERT')
