@@ -114,7 +114,7 @@ export default async function RootLayout({
 
   return (
     <html lang="en" data-theme={theme}>
-      <body>
+      <body className="bg-background font-sans text-foreground">
         {children}
 
         {user ? <ConversationReadinessTracker /> : null}

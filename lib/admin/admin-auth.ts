@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 import type { User } from "@supabase/supabase-js";
 
+import { privilegedMfaFailureResponse, verifyPrivilegedMfa } from "@/lib/identity/privileged-mfa";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -154,6 +155,11 @@ export async function requireAdminAccess(
         403,
       ),
     };
+  }
+
+  const mfa = await verifyPrivilegedMfa(supabase, "administrative");
+  if (!mfa.ok) {
+    return { ok: false, response: privilegedMfaFailureResponse(mfa) };
   }
 
   return {

@@ -10,6 +10,7 @@ import {
 import {
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -33,7 +34,11 @@ type ProfileConnectionsProps = {
   onClose: () => void;
 };
 
+type Cursor = { afterAt: string; afterId: string };
+type ConnectionCursors = Record<ConnectionTab, Cursor | null>;
+
 type ConnectionsResponse = {
+  cursors?: ConnectionCursors;
   blocked?: boolean;
   followers?: ProfileConnection[];
   following?: ProfileConnection[];
@@ -70,6 +75,10 @@ export default function ProfileConnections({
     useState<ProfileConnection[]>([]);
 
   const [loading, setLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [cursors, setCursors] = useState<ConnectionCursors>({ followers: null, following: null });
+  const version = useRef(0);
+  const appendInFlight = useRef(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -86,6 +95,12 @@ export default function ProfileConnections({
     }
 
     let active = true;
+    ++version.current;
+    appendInFlight.current = false;
+    setLoadingMore(false);
+    setCursors({ followers: null, following: null });
+    setFollowers([]);
+    setFollowing([]);
 
     async function loadConnections() {
       setLoading(true);
@@ -124,6 +139,7 @@ export default function ProfileConnections({
             ? data.following
             : [],
         );
+        setCursors(data.cursors ?? { followers: null, following: null });
       } catch (requestError) {
         if (!active) {
           return;
@@ -148,8 +164,55 @@ export default function ProfileConnections({
 
     return () => {
       active = false;
+      ++version.current;
+      appendInFlight.current = false;
     };
   }, [open, userId]);
+
+  async function loadMore() {
+    const tab = activeTab;
+    const cursor = cursors[tab];
+    if (loading || !cursor || appendInFlight.current) return;
+    const requestVersion = version.current;
+    appendInFlight.current = true;
+    setLoadingMore(true);
+    setError("");
+    try {
+      const params = new URLSearchParams({ direction: tab, afterAt: cursor.afterAt, afterId: cursor.afterId });
+      const response = await fetch(`/api/users/${encodeURIComponent(userId)}/connections?${params}`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      const data = await response.json() as ConnectionsResponse;
+      if (!response.ok) throw new Error(data.error ?? "Unable to load more connections.");
+      if (requestVersion !== version.current) return;
+      if (data.blocked) {
+        setFollowers([]);
+        setFollowing([]);
+        setCursors({ followers: null, following: null });
+        return;
+      }
+      const next = data[tab] ?? [];
+      const update = tab === "followers" ? setFollowers : setFollowing;
+      update((current) => {
+        const seen = new Set(current.map((connection) => connection.id));
+        return [...current, ...next.filter((connection) => {
+          if (seen.has(connection.id)) return false;
+          seen.add(connection.id);
+          return true;
+        })];
+      });
+      setCursors((current) => ({ ...current, [tab]: data.cursors?.[tab] ?? null }));
+    } catch (requestError) {
+      if (requestVersion !== version.current) return;
+      setError(requestError instanceof Error ? requestError.message : "Unable to load more connections.");
+    } finally {
+      if (requestVersion === version.current) {
+        appendInFlight.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }
 
   const activeConnections = useMemo(
     () =>
@@ -229,12 +292,6 @@ export default function ProfileConnections({
             <Users size={15} />
             Followers
 
-            {followers.length > 0 ? (
-              <span className="rounded-full bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted)]">
-                {followers.length}
-              </span>
-            ) : null}
-
             {activeTab === "followers" ? (
               <span className="absolute inset-x-8 bottom-0 h-0.5 rounded-full bg-[var(--accent)]" />
             ) : null}
@@ -254,12 +311,6 @@ export default function ProfileConnections({
           >
             <UserRoundCheck size={15} />
             Following
-
-            {following.length > 0 ? (
-              <span className="rounded-full bg-[var(--background)] px-1.5 py-0.5 text-[10px] text-[var(--muted)]">
-                {following.length}
-              </span>
-            ) : null}
 
             {activeTab === "following" ? (
               <span className="absolute inset-x-8 bottom-0 h-0.5 rounded-full bg-[var(--accent)]" />
@@ -343,6 +394,19 @@ export default function ProfileConnections({
               ))}
             </div>
           )}
+          {!loading && cursors[activeTab] ? (
+            <div className="flex justify-center p-4">
+              <button
+                type="button"
+                onClick={() => void loadMore()}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] px-4 py-2 text-sm font-semibold hover:border-[var(--accent)] disabled:opacity-50"
+              >
+                {loadingMore ? <Loader2 size={16} className="animate-spin" /> : null}
+                {loadingMore ? "Loading more…" : "Load more"}
+              </button>
+            </div>
+          ) : null}
         </div>
       </section>
     </div>

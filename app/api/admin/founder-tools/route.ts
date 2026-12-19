@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import { privilegedMfaFailureResponse, verifyPrivilegedMfa } from "@/lib/identity/privileged-mfa";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
@@ -81,6 +82,11 @@ async function requireFounder(): Promise<FounderContext> {
         403,
       ),
     };
+  }
+
+  const mfa = await verifyPrivilegedMfa(supabase, "Founder tools");
+  if (!mfa.ok) {
+    return { ok: false, response: privilegedMfaFailureResponse(mfa) };
   }
 
   return {

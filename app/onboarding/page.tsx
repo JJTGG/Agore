@@ -3,6 +3,8 @@
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 
+type AccountType = "personal" | "creator" | "organization";
+
 function normalizeUsername(value: string) {
   return value
     .toLowerCase()
@@ -16,6 +18,7 @@ export default function OnboardingPage() {
   const [displayName, setDisplayName] = useState("");
   const [username, setUsername] = useState("");
   const [bio, setBio] = useState("");
+  const [accountType, setAccountType] = useState<AccountType>("personal");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -27,22 +30,19 @@ export default function OnboardingPage() {
     try {
       const response = await fetch("/api/onboarding", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           displayName,
           username: normalizeUsername(username),
           bio,
+          accountType,
         }),
       });
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          result.error ?? "Unable to complete your profile.",
-        );
+        throw new Error(result.error ?? "Unable to complete your profile.");
       }
 
       router.replace("/home");
@@ -63,24 +63,39 @@ export default function OnboardingPage() {
       <div className="mx-auto flex min-h-[calc(100vh-4rem)] w-full max-w-md items-center">
         <section className="w-full">
           <div className="mb-8">
-            <p className="text-xl font-semibold tracking-[-0.03em]">
-              Agoré
-            </p>
-
+            <p className="text-xl font-semibold tracking-[-0.03em]">Agoré</p>
             <h1 className="mt-8 text-4xl font-semibold tracking-[-0.045em]">
-              Make your profile.
+              Set up your identity.
             </h1>
-
             <p className="mt-3 leading-6 text-[var(--muted)]">
-              Choose how people will know you around Agoré.
+              Create the profile connected to your Agoré sign-in. Your account
+              category describes how you use Agoré; it does not grant
+              verification or additional permissions.
             </p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-5">
             <label className="block">
-              <span className="mb-2 block text-sm font-medium">
-                Display name
+              <span className="mb-2 block text-sm font-medium">Account type</span>
+              <select
+                value={accountType}
+                onChange={(event) =>
+                  setAccountType(event.target.value as AccountType)
+                }
+                className="w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 outline-none transition focus:border-[var(--accent)]"
+              >
+                <option value="personal">Personal</option>
+                <option value="creator">Creator</option>
+                <option value="organization">Organization</option>
+              </select>
+              <span className="mt-2 block text-xs leading-5 text-[var(--muted)]">
+                Organization accounts require adult eligibility. Account
+                permissions and verification are handled separately.
               </span>
+            </label>
+
+            <label className="block">
+              <span className="mb-2 block text-sm font-medium">Display name</span>
               <input
                 required
                 maxLength={80}
@@ -92,9 +107,7 @@ export default function OnboardingPage() {
             </label>
 
             <label className="block">
-              <span className="mb-2 block text-sm font-medium">
-                Username
-              </span>
+              <span className="mb-2 block text-sm font-medium">Username</span>
               <input
                 required
                 minLength={3}
@@ -113,9 +126,7 @@ export default function OnboardingPage() {
             </label>
 
             <label className="block">
-              <span className="mb-2 block text-sm font-medium">
-                Bio
-              </span>
+              <span className="mb-2 block text-sm font-medium">Bio</span>
               <textarea
                 maxLength={160}
                 rows={4}

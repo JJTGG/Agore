@@ -2,7 +2,8 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "git": {
     "deploymentEnabled": {
-      "JJTGG-patch-1": false
+      "*": false,
+      "main": true
     }
   }
 }

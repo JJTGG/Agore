@@ -25,7 +25,13 @@ const feedQuerySchema = z.object({
   feed: z
     .enum(["for-you", "following", "likes"])
     .default("for-you"),
-});
+  afterAt: z.iso.datetime({ offset: true }).optional(),
+  afterKind: z.enum(["original", "repost", "like"]).optional(),
+  afterId: z.uuid().optional(),
+}).refine((v) => {
+  const count = [v.afterAt, v.afterKind, v.afterId].filter(Boolean).length;
+  return count === 0 || (count === 3 && (v.feed === "likes" ? v.afterKind === "like" : v.afterKind !== "like"));
+}, "Invalid feed cursor.");
 
 const postSelect = `
   id,
@@ -218,374 +224,110 @@ async function attachInteractionSummaries<T extends { id: string }>(
   }));
 }
 
-function emptyFeed() {
-  return NextResponse.json({
-    posts: [],
-  });
-}
+type FeedActivity = {
+  post_id: string;
+  activity_id: string;
+  kind: "original" | "repost" | "like";
+  feed_at: string;
+};
 
 export async function GET(request: Request) {
   const supabase = await createClient();
-
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-
+  const { data: { user }, error: userError } = await supabase.auth.getUser();
   if (userError || !user) {
-    return NextResponse.json(
-      {
-        error: "Authentication required.",
-      },
-      { status: 401 },
-    );
+    return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   }
 
   const { searchParams } = new URL(request.url);
-
   const parsedQuery = feedQuerySchema.safeParse({
     limit: searchParams.get("limit") ?? undefined,
     feed: searchParams.get("feed") ?? undefined,
+    afterAt: searchParams.get("afterAt") ?? undefined,
+    afterKind: searchParams.get("afterKind") ?? undefined,
+    afterId: searchParams.get("afterId") ?? undefined,
+  });
+  if (!parsedQuery.success) {
+    return NextResponse.json({ error: "Invalid feed parameters." }, { status: 400 });
+  }
+  const { limit, feed, afterAt, afterKind, afterId } = parsedQuery.data;
+  const { data, error } = await supabase.rpc("agore_feed_activity_page", {
+    p_feed: feed,
+    p_limit: limit,
+    p_after_at: afterAt ?? null,
+    p_after_kind: afterKind ?? null,
+    p_after_id: afterId ?? null,
+  });
+  if (error) {
+    console.error("Failed to select Agore feed activities:", error);
+    return NextResponse.json({ error: "Unable to load the feed." }, { status: 500 });
+  }
+
+  const activities = (data ?? []) as FeedActivity[];
+  const page = activities.slice(0, limit);
+  const hasMore = activities.length > limit;
+  const last = page[page.length - 1];
+  const nextCursor = hasMore && last
+    ? { afterAt: last.feed_at, afterKind: last.kind, afterId: last.activity_id }
+    : null;
+
+  if (!page.length) {
+    return NextResponse.json({ posts: [], hasMore, nextCursor });
+  }
+
+  const postIds = [...new Set(page.map((item) => item.post_id))];
+  const repostIds = page.filter((item) => item.kind === "repost").map((item) => item.activity_id);
+  const [postsResult, repostsResult] = await Promise.all([
+    supabase.from("posts").select(postSelect).in("id", postIds).is("deleted_at", null),
+    repostIds.length
+      ? supabase.from("reposts").select(repostSelect).in("id", repostIds)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (postsResult.error || repostsResult.error) {
+    console.error("Failed to hydrate Agore feed:", postsResult.error ?? repostsResult.error);
+    return NextResponse.json({ error: "Unable to load the feed." }, { status: 500 });
+  }
+
+  const postMap = new Map(((postsResult.data ?? []) as PostRow[]).map((post) => [post.id, normalizePost(post)]));
+  const repostMap = new Map(((repostsResult.data ?? []) as RepostRow[]).map((repost) => [repost.id, repost]));
+  // Hydrate in database order, never re-sort through JavaScript Date (which
+  // loses PostgreSQL's microsecond precision). Re-check RLS on both resources.
+  type FeedItem = ReturnType<typeof normalizePost> & {
+    feed_at: string;
+    feed_context:
+      | { type: "original" }
+      | { type: "repost"; id: string; user_id: string; created_at: string; profiles: Profile };
+  };
+  const feedItems = page.flatMap<FeedItem>((activity) => {
+    const post = postMap.get(activity.post_id);
+    if (!post) return [];
+    if (activity.kind === "repost") {
+      const repost = repostMap.get(activity.activity_id);
+      if (!repost || repost.post_id !== post.id) return [];
+      const profile = normalizeProfile(repost.profiles);
+      if (!profile) return [];
+      return [{
+        ...post,
+        feed_at: activity.feed_at,
+        feed_context: {
+          type: "repost" as const,
+          id: repost.id,
+          user_id: repost.user_id,
+          created_at: repost.created_at,
+          profiles: profile,
+        },
+      }];
+    }
+    return [{
+      ...post,
+      feed_at: activity.feed_at,
+      feed_context: { type: "original" as const },
+    }];
   });
 
-  if (!parsedQuery.success) {
-    return NextResponse.json(
-      {
-        error: "Invalid feed parameters.",
-      },
-      { status: 400 },
-    );
-  }
-
-  const { limit, feed } = parsedQuery.data;
-
-  /*
-   * LIKES
-   *
-   * Return posts the current user has liked.
-   * This uses actual reaction records, not popularity.
-   */
-  if (feed === "likes") {
-    const {
-      data: reactions,
-      error: reactionsError,
-    } = await supabase
-      .from("post_reactions")
-      .select("post_id, created_at")
-      .eq("user_id", user.id)
-      .eq("reaction_type", "like")
-      .order("created_at", {
-        ascending: false,
-      })
-      .limit(limit);
-
-    if (reactionsError) {
-      console.error(
-        "Failed to load Agore liked posts:",
-        reactionsError,
-      );
-
-      return NextResponse.json(
-        {
-          error: "Unable to load liked posts.",
-        },
-        { status: 500 },
-      );
-    }
-
-    if (!reactions || reactions.length === 0) {
-      return emptyFeed();
-    }
-
-    const postIds = [
-      ...new Set(
-        reactions.map((reaction) => reaction.post_id),
-      ),
-    ];
-
-    const {
-      data: likedPosts,
-      error: likedPostsError,
-    } = await supabase
-      .from("posts")
-      .select(postSelect)
-      .in("id", postIds)
-      .is("deleted_at", null);
-
-    if (likedPostsError) {
-      console.error(
-        "Failed to load Agore liked post details:",
-        likedPostsError,
-      );
-
-      return NextResponse.json(
-        {
-          error: "Unable to load liked posts.",
-        },
-        { status: 500 },
-      );
-    }
-
-    const postMap = new Map(
-      ((likedPosts ?? []) as PostRow[]).map((post) => [
-        post.id,
-        normalizePost(post),
-      ]),
-    );
-
-    const likedFeed = reactions
-      .map((reaction) => {
-        const post = postMap.get(reaction.post_id);
-
-        if (!post) {
-          return null;
-        }
-
-        return {
-          ...post,
-          feed_at: reaction.created_at,
-          feed_context: {
-            type: "original" as const,
-          },
-        };
-      })
-      .filter(
-        (
-          item,
-        ): item is NonNullable<typeof item> =>
-          item !== null,
-      );
-
-    return NextResponse.json({
-      posts: await attachInteractionSummaries(
-        supabase,
-        user.id,
-        likedFeed,
-      ),
-    });
-  }
-
-  /*
-   * FOLLOWING
-   *
-   * Return original posts from followed accounts and
-   * reposts made by followed accounts.
-   */
-  let followingIds: string[] = [];
-
-  if (feed === "following") {
-    const {
-      data: follows,
-      error: followsError,
-    } = await supabase
-      .from("follows")
-      .select("following_id")
-      .eq("follower_id", user.id);
-
-    if (followsError) {
-      console.error(
-        "Failed to load Agore following relationships:",
-        followsError,
-      );
-
-      return NextResponse.json(
-        {
-          error: "Unable to load your following feed.",
-        },
-        { status: 500 },
-      );
-    }
-
-    followingIds = [
-      ...new Set(
-        (follows ?? []).map(
-          (follow) => follow.following_id,
-        ),
-      ),
-    ];
-
-    if (followingIds.length === 0) {
-      return emptyFeed();
-    }
-  }
-
-  /*
-   * FOR YOU
-   *
-   * Preserve the existing mixed, time-ordered feed
-   * until a separate recommendation-ranking system
-   * is implemented.
-   */
-  const [postsResult, repostsResult] =
-    feed === "following"
-      ? await Promise.all([
-          supabase
-            .from("posts")
-            .select(postSelect)
-            .in("author_id", followingIds)
-            .is("deleted_at", null)
-            .order("created_at", {
-              ascending: false,
-            })
-            .limit(limit),
-
-          supabase
-            .from("reposts")
-            .select(repostSelect)
-            .in("user_id", followingIds)
-            .order("created_at", {
-              ascending: false,
-            })
-            .limit(limit),
-        ])
-      : await Promise.all([
-          supabase
-            .from("posts")
-            .select(postSelect)
-            .is("deleted_at", null)
-            .order("created_at", {
-              ascending: false,
-            })
-            .limit(limit),
-
-          supabase
-            .from("reposts")
-            .select(repostSelect)
-            .order("created_at", {
-              ascending: false,
-            })
-            .limit(limit),
-        ]);
-
-  if (postsResult.error) {
-    console.error(
-      "Failed to load Agore feed posts:",
-      postsResult.error,
-    );
-
-    return NextResponse.json(
-      {
-        error: "Unable to load the feed.",
-      },
-      { status: 500 },
-    );
-  }
-
-  if (repostsResult.error) {
-    console.error(
-      "Failed to load Agore repost activity:",
-      repostsResult.error,
-    );
-
-    return NextResponse.json(
-      {
-        error: "Unable to load the feed activity.",
-      },
-      { status: 500 },
-    );
-  }
-
-  const normalizedPosts = (
-    (postsResult.data ?? []) as PostRow[]
-  ).map(normalizePost);
-
-  const repostRows = (
-    repostsResult.data ?? []
-  ) as RepostRow[];
-
-  const repostPostIds = [
-    ...new Set(
-      repostRows.map((repost) => repost.post_id),
-    ),
-  ];
-
-  let repostSourcePosts: PostRow[] = [];
-
-  if (repostPostIds.length > 0) {
-    const {
-      data: sourcePosts,
-      error: sourcePostsError,
-    } = await supabase
-      .from("posts")
-      .select(postSelect)
-      .in("id", repostPostIds)
-      .is("deleted_at", null);
-
-    if (sourcePostsError) {
-      console.error(
-        "Failed to load Agore repost source posts:",
-        sourcePostsError,
-      );
-
-      return NextResponse.json(
-        {
-          error: "Unable to load reposted content.",
-        },
-        { status: 500 },
-      );
-    }
-
-    repostSourcePosts = (sourcePosts ?? []) as PostRow[];
-  }
-
-  const sourcePostMap = new Map(
-    repostSourcePosts.map((post) => [
-      post.id,
-      normalizePost(post),
-    ]),
-  );
-
-  const feedItems = [
-    ...normalizedPosts.map((post) => ({
-      ...post,
-      feed_at: post.created_at,
-      feed_context: {
-        type: "original" as const,
-      },
-    })),
-
-    ...repostRows
-      .map((repost) => {
-        const sourcePost = sourcePostMap.get(
-          repost.post_id,
-        );
-
-        if (!sourcePost) {
-          return null;
-        }
-
-        return {
-          ...sourcePost,
-          feed_at: repost.created_at,
-          feed_context: {
-            type: "repost" as const,
-            id: repost.id,
-            user_id: repost.user_id,
-            created_at: repost.created_at,
-            profiles: normalizeProfile(repost.profiles),
-          },
-        };
-      })
-      .filter(
-        (
-          item,
-        ): item is NonNullable<typeof item> =>
-          item !== null,
-      ),
-  ]
-    .sort(
-      (a, b) =>
-        new Date(b.feed_at).getTime() -
-        new Date(a.feed_at).getTime(),
-    )
-    .slice(0, limit);
-
   return NextResponse.json({
-    posts: await attachInteractionSummaries(
-      supabase,
-      user.id,
-      feedItems,
-    ),
+    posts: await attachInteractionSummaries(supabase, user.id, feedItems),
+    hasMore,
+    nextCursor,
   });
 }
 

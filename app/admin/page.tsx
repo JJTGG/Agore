@@ -83,6 +83,7 @@ type AdminUser = {
 
 type ApiPayload = {
   error?: string;
+  code?: string;
   message?: string;
   role?: AdminRole;
   overview?: Overview;
@@ -211,6 +212,7 @@ export default function AdminPage() {
   const [userQuery, setUserQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [denied, setDenied] = useState(false);
+  const [mfaEnrollmentRequired, setMfaEnrollmentRequired] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busyAction, setBusyAction] = useState("");
@@ -220,6 +222,7 @@ export default function AdminPage() {
       setLoading(true);
       setError("");
       setDenied(false);
+      setMfaEnrollmentRequired(false);
 
       try {
         const params = new URLSearchParams({ view });
@@ -250,6 +253,9 @@ export default function AdminPage() {
 
         if (!response.ok) {
           if (response.status === 403) setDenied(true);
+          if (payload.code === "ADMIN_MFA_ENROLLMENT_REQUIRED") {
+            setMfaEnrollmentRequired(true);
+          }
           throw new Error(
             payload.error ?? "Unable to load this administration view.",
           );
@@ -412,18 +418,21 @@ export default function AdminPage() {
         <section className="mx-auto max-w-xl rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8">
           <Shield size={28} className="text-[var(--muted)]" />
           <h1 className="mt-4 text-2xl font-semibold">
-            Administration access required
+            {mfaEnrollmentRequired
+              ? "Authenticator enrollment required"
+              : "Administration access required"}
           </h1>
           <p className="mt-2 text-sm leading-6 text-[var(--muted)]">
-            This area is available only to authorized Agoré staff. Access is
-            verified on the server.
+            {mfaEnrollmentRequired
+              ? "Your staff role is recognized, but administrative access requires a verified authenticator. Enroll one in Login & Security settings."
+              : "This area is available only to authorized Agoré staff. Access is verified on the server."}
           </p>
           <Link
-            href="/home"
+            href={mfaEnrollmentRequired ? "/settings" : "/home"}
             className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white"
           >
             <ArrowLeft size={16} />
-            Return to Agoré
+            {mfaEnrollmentRequired ? "Open security settings" : "Return to Agoré"}
           </Link>
         </section>
       </main>

@@ -117,11 +117,28 @@ export default function UpdatePasswordPage() {
         throw updateError;
       }
 
+      const { error: sessionRevocationError } =
+        await supabase.auth.signOut({
+          scope: "others",
+        });
+
       setPassword("");
       setConfirmPassword("");
-      setSuccess(
-        "Your password has been updated successfully.",
-      );
+
+      if (sessionRevocationError) {
+        console.error(
+          "Agore could not revoke other sessions after password update:",
+          sessionRevocationError,
+        );
+
+        setSuccess(
+          "Your password has been updated, but Agoré could not invalidate your other active sessions. Review your signed-in devices and sign them out manually.",
+        );
+      } else {
+        setSuccess(
+          "Your password has been updated. Refresh tokens for other sessions have been revoked; their existing access tokens may remain valid until they expire. This session remains signed in.",
+        );
+      }
     } catch (caughtError) {
       console.error(
         "Failed to update Agore password:",
