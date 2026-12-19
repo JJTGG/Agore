@@ -109,5 +109,70 @@ RESET ROLE;
 DO $$ BEGIN
  IF has_table_privilege('anon','public.agore_discoverable_profiles','SELECT') OR has_table_privilege('authenticated','public.agore_discoverable_profiles','INSERT') OR has_function_privilege('anon','private.agore_social_target_unblocked(uuid)','EXECUTE') THEN RAISE EXCEPTION 'unintended grants'; END IF;
 END $$;
+-- SEC-12 uses the now-hardened visibility policies above.
+INSERT INTO public.blocks VALUES ('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001');
+ALTER TABLE public.posts ADD COLUMN created_at timestamptz NOT NULL DEFAULT '2026-12-19 01:00:00.123456+00';
+ALTER TABLE public.reposts ADD COLUMN id uuid NOT NULL DEFAULT gen_random_uuid(), ADD COLUMN created_at timestamptz NOT NULL DEFAULT '2026-12-19 01:00:00.123456+00';
+ALTER TABLE public.post_reactions ADD COLUMN created_at timestamptz NOT NULL DEFAULT now(), ADD PRIMARY KEY(post_id,user_id);
+ALTER TABLE public.reposts ADD UNIQUE(post_id,user_id);
+DROP TABLE IF EXISTS public.follows CASCADE;
+CREATE TABLE public.follows(follower_id uuid NOT NULL,following_id uuid NOT NULL);
+GRANT SELECT ON public.follows TO authenticated;
+INSERT INTO public.follows VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000004');
+GRANT INSERT,UPDATE,DELETE ON public.comments,public.reposts,public.post_reactions TO authenticated;
+CREATE POLICY comments_insert_self ON public.comments FOR INSERT TO authenticated WITH CHECK(author_id=auth.uid());
+CREATE POLICY reposts_insert_self ON public.reposts FOR INSERT TO authenticated WITH CHECK(user_id=auth.uid());
+CREATE POLICY post_reactions_insert_self ON public.post_reactions FOR INSERT TO authenticated WITH CHECK(user_id=auth.uid());
+CREATE POLICY post_reactions_update_self ON public.post_reactions FOR UPDATE TO authenticated USING(user_id=auth.uid()) WITH CHECK(user_id=auth.uid());
+
+\ir ../../supabase/migrations/20261219051159_enforce_visible_social_interaction_targets.sql
+CREATE FUNCTION public.sec12_expect_rejection(statement text, expected text) RETURNS void
+LANGUAGE plpgsql SECURITY INVOKER AS $$
+BEGIN
+  BEGIN EXECUTE statement;
+  EXCEPTION WHEN OTHERS THEN IF SQLSTATE=expected THEN RETURN; END IF; RAISE;
+  END;
+  RAISE EXCEPTION 'SEC12 expected rejection: %',statement;
+END
+$$;
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',true);
+SELECT public.sec12_expect_rejection($q$INSERT INTO public.comments VALUES ('20000000-0000-0000-0000-000000000009','10000000-0000-0000-0000-000000000002',auth.uid(),NULL)$q$,'42501');
+SELECT public.sec12_expect_rejection($q$INSERT INTO public.post_reactions(post_id,user_id,reaction_type) VALUES ('10000000-0000-0000-0000-000000000002',auth.uid(),'like')$q$,'42501');
+SELECT public.sec12_expect_rejection($q$INSERT INTO public.reposts(post_id,user_id) VALUES ('10000000-0000-0000-0000-000000000003',auth.uid())$q$,'42501');
+SELECT public.sec12_expect_rejection($q$INSERT INTO public.post_reactions(post_id,user_id,reaction_type) VALUES ('10000000-0000-0000-0000-000000000006',auth.uid(),'like')$q$,'42501');
+SELECT public.sec12_expect_rejection($q$INSERT INTO public.reposts(post_id,user_id) VALUES ('10000000-0000-0000-0000-000000000005',auth.uid())$q$,'42501');
+SELECT public.sec12_expect_rejection($q$INSERT INTO public.reposts(post_id,user_id,created_at) VALUES ('10000000-0000-0000-0000-000000000004',auth.uid(),now())$q$,'42501');
+INSERT INTO public.reposts(post_id,user_id) VALUES ('10000000-0000-0000-0000-000000000004',auth.uid()) ON CONFLICT(post_id,user_id) DO NOTHING;
+INSERT INTO public.post_reactions(post_id,user_id,reaction_type) VALUES ('10000000-0000-0000-0000-000000000004',auth.uid(),'love');
+INSERT INTO public.post_reactions(post_id,user_id,reaction_type) VALUES ('10000000-0000-0000-0000-000000000004',auth.uid(),'like')
+ ON CONFLICT(post_id,user_id) DO UPDATE SET post_id=EXCLUDED.post_id,user_id=EXCLUDED.user_id,reaction_type=EXCLUDED.reaction_type;
+SELECT public.sec12_expect_rejection($q$UPDATE public.post_reactions SET post_id='10000000-0000-0000-0000-000000000001' WHERE user_id=auth.uid()$q$,'42501');
+SELECT public.sec12_expect_rejection($q$UPDATE public.post_reactions SET created_at=now() WHERE user_id=auth.uid()$q$,'42501');
+
+DO $$
+DECLARE
+  row1 record; row2 record; row3 record; row4 record;
+BEGIN
+  IF (SELECT count(*) FROM public.agore_feed_activity_page('for-you',50))<>4 THEN RAISE EXCEPTION 'incorrect mixed feed'; END IF;
+  IF (SELECT count(*) FROM public.agore_feed_activity_page('following',50))<>2 THEN RAISE EXCEPTION 'incorrect following feed'; END IF;
+  IF (SELECT count(*) FROM public.agore_feed_activity_page('likes',50))<>1 THEN RAISE EXCEPTION 'incorrect likes feed'; END IF;
+  SELECT * INTO row1 FROM public.agore_feed_activity_page('for-you',1) LIMIT 1;
+  SELECT * INTO row2 FROM public.agore_feed_activity_page('for-you',1,row1.feed_at,row1.kind,row1.activity_id) LIMIT 1;
+  SELECT * INTO row3 FROM public.agore_feed_activity_page('for-you',1,row2.feed_at,row2.kind,row2.activity_id) LIMIT 1;
+  SELECT * INTO row4 FROM public.agore_feed_activity_page('for-you',1,row3.feed_at,row3.kind,row3.activity_id) LIMIT 1;
+  IF row1.kind<>'repost' OR row2.kind<>'repost' OR row3.kind<>'original' OR row4.kind<>'original'
+     OR row1.activity_id=row2.activity_id OR row3.activity_id=row4.activity_id
+     OR row4.feed_at<>'2026-12-19 01:00:00.123456+00'::timestamptz
+     OR EXISTS(SELECT 1 FROM public.agore_feed_activity_page('for-you',1,row4.feed_at,row4.kind,row4.activity_id)) THEN
+    RAISE EXCEPTION 'keyset order or termination incorrect';
+  END IF;
+END $$;
+SELECT public.sec12_expect_rejection($q$SELECT * FROM public.agore_feed_activity_page('likes',1,now(),'original','10000000-0000-0000-0000-000000000001')$q$,'22023');
+SELECT public.sec12_expect_rejection($q$SELECT * FROM public.agore_feed_activity_page('for-you',1,now())$q$,'22023');
+RESET ROLE;
+DO $$ BEGIN
+ IF has_function_privilege('anon','public.agore_feed_activity_page(text,integer,timestamptz,text,uuid)','EXECUTE') THEN RAISE EXCEPTION 'anon feed access leaked'; END IF;
+END $$;
 ROLLBACK;
-\echo SEC-11 social visibility regression passed
+\echo SEC-11/12 social visibility, interaction and feed regressions passed

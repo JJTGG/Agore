@@ -4,6 +4,7 @@ import {
   FormEvent,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 import Link from "next/link";
@@ -70,9 +71,22 @@ type Post = {
   interactionSummary?: PostInteractionSummary | null;
 };
 
+type FeedCursor = {
+  afterAt: string;
+  afterKind: "original" | "repost" | "like";
+  afterId: string;
+};
+
 type PostsResponse = {
   posts: Post[];
+  nextCursor: FeedCursor | null;
 };
+
+function activityKey(post: Post) {
+  return post.feed_context?.type === "repost"
+    ? `repost:${post.feed_context.id}`
+    : `original:${post.id}`;
+}
 
 type ErrorResponse = {
   error?: string;
@@ -233,6 +247,10 @@ export default function PostFeed({
     useState<string | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<FeedCursor | null>(null);
+  const requestVersion = useRef(0);
+  const appendInFlight = useRef(false);
   const [publishing, setPublishing] = useState(false);
   const [uploadingIndex, setUploadingIndex] = useState<number | null>(
     null,
@@ -269,54 +287,65 @@ export default function PostFeed({
     setViewerAvatarPath(profile?.avatar_path ?? null);
   }, []);
 
-  const loadPosts = useCallback(async () => {
-    setLoading(true);
+  const loadPosts = useCallback(async (cursor?: FeedCursor) => {
+    if (cursor && appendInFlight.current) return;
+    const version = ++requestVersion.current;
+    appendInFlight.current = Boolean(cursor);
+    setLoadingMore(Boolean(cursor));
+    if (!cursor) {
+      setLoading(true);
+      setNextCursor(null);
+    }
     setError("");
 
     try {
-      const response = await fetch(
-        `/api/posts?limit=20&feed=${activeFeed}`,
-        {
-          method: "GET",
-          cache: "no-store",
-        },
-      );
+      const params = new URLSearchParams({ limit: "20", feed: activeFeed });
+      if (cursor) {
+        params.set("afterAt", cursor.afterAt);
+        params.set("afterKind", cursor.afterKind);
+        params.set("afterId", cursor.afterId);
+      }
+      const response = await fetch(`/api/posts?${params}`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      const data = (await response.json()) as PostsResponse | ErrorResponse;
 
-      const data = (await response.json()) as
-        | PostsResponse
-        | ErrorResponse;
-
-      if (!response.ok) {
+      if (!response.ok || !("posts" in data) || !Array.isArray(data.posts)) {
         throw new Error(
-          "error" in data && data.error
-            ? data.error
-            : "Unable to load posts.",
+          "error" in data && data.error ? data.error : "Unable to load posts.",
         );
       }
+      if (version !== requestVersion.current) return;
 
-      setPosts(
-        "posts" in data && Array.isArray(data.posts)
-          ? data.posts.map((post) => ({
-              ...post,
-              post_media: Array.isArray(post.post_media)
-                ? post.post_media
-                : [],
-              feed_at: post.feed_at ?? post.created_at,
-              feed_context:
-                post.feed_context ?? {
-                  type: "original" as const,
-                },
-            }))
-          : [],
-      );
+      const page = data.posts.map((post) => ({
+        ...post,
+        post_media: Array.isArray(post.post_media) ? post.post_media : [],
+        feed_at: post.feed_at ?? post.created_at,
+        feed_context: post.feed_context ?? { type: "original" as const },
+      }));
+      setPosts((current) => {
+        if (!cursor) return page;
+        const seen = new Set(current.map(activityKey));
+        return [...current, ...page.filter((post) => {
+          const key = activityKey(post);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })];
+      });
+      setNextCursor(data.nextCursor ?? null);
     } catch (requestError) {
+      if (version !== requestVersion.current) return;
       setError(
-        requestError instanceof Error
-          ? requestError.message
-          : "Unable to load posts.",
+        requestError instanceof Error ? requestError.message : "Unable to load posts.",
       );
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) {
+        appendInFlight.current = false;
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }, [activeFeed]);
 
@@ -328,6 +357,10 @@ export default function PostFeed({
     if (mode !== "create") {
       void loadPosts();
     }
+    return () => {
+      ++requestVersion.current;
+      appendInFlight.current = false;
+    };
   }, [loadPosts, mode]);
 
   function handleMediaChange(
@@ -1078,7 +1111,16 @@ export default function PostFeed({
                       type="button"
                       role="tab"
                       aria-selected={selected}
-                      onClick={() => setActiveFeed(tab.value)}
+                      onClick={() => {
+                        if (selected) return;
+                        ++requestVersion.current;
+                        appendInFlight.current = false;
+                        setPosts([]);
+                        setNextCursor(null);
+                        setLoading(true);
+                        setLoadingMore(false);
+                        setActiveFeed(tab.value);
+                      }}
                       className={`relative min-h-12 px-2 text-sm font-medium transition ${
                         selected
                           ? "text-[var(--foreground)]"
@@ -1380,6 +1422,19 @@ export default function PostFeed({
               })}
             </div>
           )}
+          {!loading && nextCursor ? (
+            <div className="mt-5 flex justify-center">
+              <button
+                type="button"
+                onClick={() => void loadPosts(nextCursor)}
+                disabled={loadingMore}
+                className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 py-2.5 text-sm font-semibold transition hover:border-[var(--accent)] disabled:opacity-50"
+              >
+                {loadingMore ? <Loader2 size={16} className="animate-spin" /> : null}
+                {loadingMore ? "Loading more..." : "Load more"}
+              </button>
+            </div>
+          ) : null}
         </section>
       ) : null}
     </div>
