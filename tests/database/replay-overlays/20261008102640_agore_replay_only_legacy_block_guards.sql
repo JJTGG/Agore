@@ -3,6 +3,22 @@
 -- historical messaging migration refers to this untracked helper.
 BEGIN;
 GRANT USAGE ON SCHEMA private TO authenticated;
+CREATE OR REPLACE FUNCTION private.is_conversation_member(p_conversation_id uuid)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+      SELECT EXISTS (
+        SELECT 1
+        FROM public.conversation_members cm
+        WHERE cm.conversation_id = p_conversation_id
+          AND cm.user_id = (SELECT auth.uid())
+          AND cm.left_at IS NULL
+      );
+    $function$;
+REVOKE ALL ON FUNCTION private.is_conversation_member(uuid) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION private.is_conversation_member(uuid) TO authenticated;
 CREATE OR REPLACE FUNCTION private.agore_direct_conversation_blocked(p_conversation_id uuid, p_user_id uuid)
  RETURNS boolean
  LANGUAGE sql
