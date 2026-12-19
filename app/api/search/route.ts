@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 import {
   escapeLikePattern,
@@ -73,52 +72,6 @@ async function getAuthenticatedUser() {
   }
 
   return { user, supabase };
-}
-
-async function getBlockedUserIds(
-  admin: ReturnType<typeof createAdminClient>,
-  userId: string,
-) {
-  const relationships: Array<{
-    blocker_id: string;
-    blocked_id: string;
-  }> = [];
-  const pageSize = 500;
-
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await admin
-      .from("blocks")
-      .select("blocker_id, blocked_id")
-      .or(
-        `blocker_id.eq.${userId},blocked_id.eq.${userId}`,
-      )
-      .order("blocker_id", { ascending: true })
-      .order("blocked_id", { ascending: true })
-      .range(offset, offset + pageSize - 1);
-
-    if (error) {
-      console.error(
-        "Failed to load Agore block relationships for discovery:",
-        error,
-      );
-
-      throw new Error("Unable to prepare discovery.");
-    }
-
-    const page = data ?? [];
-    relationships.push(...page);
-
-    if (page.length < pageSize) break;
-  }
-
-  const blockedIds = new Set<string>([userId]);
-
-  for (const relationship of relationships) {
-    blockedIds.add(relationship.blocker_id);
-    blockedIds.add(relationship.blocked_id);
-  }
-
-  return Array.from(blockedIds);
 }
 
 function excludeIds<T extends { not: Function }>(
@@ -203,24 +156,6 @@ export async function GET(request: Request) {
     ? null
     : escapeLikePattern(queryText);
 
-  const admin = createAdminClient();
-
-  let blockedUserIds: string[];
-
-  try {
-    blockedUserIds = await getBlockedUserIds(
-      admin,
-      user.id,
-    );
-  } catch {
-    return NextResponse.json(
-      {
-        error: "Unable to prepare discovery.",
-      },
-      { status: 500 },
-    );
-  }
-
   /*
    * Discovery should prioritize people the current user has
    * not followed yet. Search, however, must still be able to
@@ -236,7 +171,7 @@ export async function GET(request: Request) {
       const {
         data: pageData,
         error: followsError,
-      } = await admin
+      } = await supabase
         .from("follows")
         .select("following_id")
         .eq("follower_id", user.id)
@@ -269,7 +204,7 @@ export async function GET(request: Request) {
 
   const discoveryExcludedIds = [
     ...new Set([
-      ...blockedUserIds,
+      user.id,
       ...followedIds,
     ]),
   ];
@@ -281,12 +216,11 @@ export async function GET(request: Request) {
    *   the viewer has not followed.
    * - Both modes exclude the viewer and blocked accounts.
    */
-  let peopleQuery = admin
-    .from("profiles")
+  let peopleQuery = supabase
+    .from("agore_discoverable_profiles")
     .select(
       "id, display_name, username, bio, avatar_path, created_at",
     )
-    .eq("account_status", "active")
     .order(
       isDiscovery ? "created_at" : "username",
       {
@@ -303,7 +237,7 @@ export async function GET(request: Request) {
     "id",
     isDiscovery
       ? discoveryExcludedIds
-      : blockedUserIds,
+      : [],
   );
 
   if (searchTerm) {
@@ -321,7 +255,7 @@ export async function GET(request: Request) {
    * Discovery mode surfaces recent posts from active accounts
    * the viewer has not followed, excluding blocked accounts.
    */
-  let postsQuery = admin
+  let postsQuery = supabase
     .from("posts")
     .select(
       `
@@ -364,9 +298,7 @@ export async function GET(request: Request) {
     "author_id",
     isDiscovery
       ? discoveryExcludedIds
-      : blockedUserIds.filter(
-          (id) => id !== user.id,
-        ),
+      : [],
   );
 
   if (searchTerm) {
@@ -492,7 +424,7 @@ export async function GET(request: Request) {
     const {
       data: matchingFollows,
       error: followingError,
-    } = await admin
+    } = await supabase
       .from("follows")
       .select("following_id")
       .eq("follower_id", user.id)
