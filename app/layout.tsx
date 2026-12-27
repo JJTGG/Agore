@@ -18,6 +18,8 @@ export const metadata: Metadata = {
   applicationName: appName,
   title: appName,
   description: appDescription,
+  // Only explicitly approved public pages override this indexing default.
+  robots: { index: false, follow: false },
 
   appleWebApp: {
     capable: true,
