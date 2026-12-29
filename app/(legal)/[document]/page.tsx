@@ -19,7 +19,9 @@ export async function generateMetadata({
   params: Promise<{ document: string }>;
 }): Promise<Metadata> {
   const { document } = await params;
-  const policy = policyDocuments[document];
+  const policy = Object.hasOwn(policyDocuments, document)
+    ? policyDocuments[document]
+    : undefined;
 
   if (!policy) {
     return {
@@ -30,6 +32,8 @@ export async function generateMetadata({
   return {
     title: `${policy.title} | Agoré`,
     description: policy.introduction,
+    alternates: { canonical: `/${document}` },
+    robots: { index: true, follow: true },
   };
 }
 
@@ -129,7 +133,9 @@ export default async function PolicyDocumentPage({
   params: Promise<{ document: string }>;
 }) {
   const { document } = await params;
-  const policy = policyDocuments[document];
+  const policy = Object.hasOwn(policyDocuments, document)
+    ? policyDocuments[document]
+    : undefined;
 
   if (!policy) {
     notFound();

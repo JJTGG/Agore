@@ -1,6 +1,34 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
 import AnalyticsSettingsLink from "@/components/legal/analytics-settings-link";
+
+const title = "Agoré — A Place to Gather";
+const description =
+  "Agoré is a social platform for adults aged 18 and over. Find people, share posts, and stay connected through private messages and group conversations.";
+
+export const metadata: Metadata = {
+  title,
+  description,
+  alternates: { canonical: "/" },
+  robots: { index: true, follow: true },
+  openGraph: {
+    type: "website",
+    siteName: "Agoré",
+    url: "/",
+    title,
+    description,
+    images: [
+      { url: "/opengraph-image.png", width: 1200, height: 630, alt: title },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description,
+    images: [{ url: "/opengraph-image.png", alt: title }],
+  },
+};
 
 const pillars = [
   {
