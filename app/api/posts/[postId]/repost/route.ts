@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { createNotification } from "@/lib/notifications";
 import { createClient } from "@/lib/supabase/server";
 
@@ -41,9 +42,9 @@ export async function POST(_: Request, context: RouteContext) {
 
   const { postId } = await context.params;
 
-  if (!postId) {
+  if (!z.uuid().safeParse(postId).success) {
     return NextResponse.json(
-      { error: "Post ID is required." },
+      { error: "Invalid post ID." },
       { status: 400 },
     );
   }
@@ -52,6 +53,7 @@ export async function POST(_: Request, context: RouteContext) {
     .from("posts")
     .select("id, author_id")
     .eq("id", postId)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (postError) {
@@ -109,6 +111,9 @@ export async function POST(_: Request, context: RouteContext) {
     .maybeSingle();
 
   if (repostError) {
+    if (repostError.code === "42501") {
+      return NextResponse.json({ error: "This post is no longer available for interaction." }, { status: 403 });
+    }
     console.error(
       "Failed to create Agore repost:",
       repostError,
@@ -147,9 +152,9 @@ export async function DELETE(_: Request, context: RouteContext) {
 
   const { postId } = await context.params;
 
-  if (!postId) {
+  if (!z.uuid().safeParse(postId).success) {
     return NextResponse.json(
-      { error: "Post ID is required." },
+      { error: "Invalid post ID." },
       { status: 400 },
     );
   }

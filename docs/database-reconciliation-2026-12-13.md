@@ -205,7 +205,7 @@ Those items remain separate verification tasks.
 - [ ] Configure GitHub production environment secrets and reviewer protection.
 - [ ] Dispatch the guarded audio-call history-repair workflow.
 - [ ] Verify that version `20261012125500` is recorded in production.
-- [ ] Continue recovering and reconciling the nine missing historical migration sources.
+- [x] Recover and match the nine missing historical migration sources against the ledger (19 December 2026).
 
 ## 9. Final position
 
@@ -214,3 +214,21 @@ The immediate audio-call migration discrepancy has a safe, narrowly scoped resol
 The nine missing historical sources remain an independent repository-integrity issue. They must be recovered or explicitly documented as unavailable.
 
 Until those gaps are resolved, the production migration ledger and the canonical repository migration directory must not be described as fully reconciled.
+
+## 10. Follow-up — 19 December 2026
+
+The historical inventory above is preserved as the state on 13 December. The nine missing-source discrepancies have since been resolved on the V1 development branch. A read-only query against `supabase_migrations.schema_migrations` confirmed each has a single recorded SQL entry. The following digests match the restored repository files exactly after trimming only surrounding spaces, tabs and newlines (MD5 equality check, not a signature):
+
+| Version | Recorded SQL MD5 |
+|---|---|
+| 20261006171109 | f4238081dbbb5e66b3916da6b56c2267 |
+| 20261006171128 | 5810b3a8ce9f9c379fd4de9093f31af5 |
+| 20261006172022 | 587c465834e79c6b478f62ae4b328600 |
+| 20261006233932 | 5df8c065c04405a6d734a2c8804c8d68 |
+| 20261007213507 | a7a69b67bb9b0ae9f254ed6e8e3b3cf2 |
+| 20261007213836 | 24ebea3aeec33530c2c6d4cac5db7cf2 |
+| 20261007220751 | 788c41ea8213bbd1a973888ca08dc6e5 |
+| 20261008021610 | 8dc1298318fcc0cc8b7058a69ac7c10d |
+| 20261011165600 | c7c1f5dc6248885d9098321dc5b4af4c |
+
+The fresh ledger inventory contains 47 entries and still does not contain audio-call version 20261012125500. The 20261025160500 entry has no recorded statement array to independently compare. Development-only migrations are intentionally unapplied. The guarded repair and isolated full-stack migration replay remain separate release gates. No production ledger or schema changes were performed.

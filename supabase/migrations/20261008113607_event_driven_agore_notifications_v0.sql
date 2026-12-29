@@ -1,3 +1,4 @@
+
 ALTER TABLE public.notifications
   ADD COLUMN IF NOT EXISTS event_id uuid,
   ADD COLUMN IF NOT EXISTS push_sent_at timestamptz;
@@ -42,8 +43,7 @@ CREATE TABLE IF NOT EXISTS public.push_subscriptions (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
-ALTER TABLE public.push_subscriptions
-  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS push_subscriptions_select_self
 ON public.push_subscriptions;
@@ -84,15 +84,6 @@ USING ((SELECT auth.uid()) = user_id);
 
 CREATE INDEX IF NOT EXISTS push_subscriptions_user_id_idx
   ON public.push_subscriptions (user_id);
-
-DROP TRIGGER IF EXISTS push_subscriptions_set_updated_at
-ON public.push_subscriptions;
-
-CREATE TRIGGER push_subscriptions_set_updated_at
-BEFORE UPDATE
-ON public.push_subscriptions
-FOR EACH ROW
-EXECUTE FUNCTION set_updated_at();
 
 CREATE OR REPLACE FUNCTION private.agore_insert_notification_from_event(
   p_event_id uuid,
@@ -230,6 +221,7 @@ ON FUNCTION private.agore_insert_notification_from_event(
 )
 FROM PUBLIC, anon, authenticated;
 
+
 CREATE OR REPLACE FUNCTION private.agore_notify_from_event()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -244,8 +236,6 @@ DECLARE
   parent_author_id uuid;
   conversation_type_value text;
   target_user_id uuid;
-  message_conversation_id uuid;
-  message_content text;
 BEGIN
   IF NEW.event_type = 'follow.created' THEN
 
@@ -294,16 +284,22 @@ BEGIN
 
     comment_post_id :=
       COALESCE(
-        NULLIF(NEW.data ->> 'post_id', '')::uuid,
+        (NEW.data ->> 'post_id')::uuid,
         NEW.target_id
       );
+
+    comment_parent_id :=
+      NULLIF(
+        NEW.data ->> 'parent_comment_id',
+        ''
+      )::uuid;
 
     SELECT
       p.author_id,
       c.parent_comment_id
-    INTO
-      post_author_id,
-      comment_parent_id
+      INTO
+        post_author_id,
+        comment_parent_id
     FROM public.comments AS c
     JOIN public.posts AS p
       ON p.id = c.post_id
@@ -350,71 +346,25 @@ BEGIN
 
   ELSIF NEW.event_type = 'message.created' THEN
 
-    SELECT
-      m.conversation_id,
-      m.content
-    INTO
-      message_conversation_id,
-      message_content
-    FROM public.messages AS m
-    WHERE m.id = NEW.subject_id
-      AND m.deleted_at IS NULL;
-
-    IF message_conversation_id IS NOT NULL
-       AND message_content IS NOT NULL
-    THEN
-      FOR recipient_id_value IN
-        SELECT cm.user_id
-        FROM public.conversation_members AS cm
-        JOIN public.profiles AS p
-          ON p.id = cm.user_id
-         AND p.account_status = 'active'
-        WHERE cm.conversation_id = message_conversation_id
-          AND cm.left_at IS NULL
-          AND cm.user_id IS DISTINCT FROM NEW.actor_id
-      LOOP
-        PERFORM private.agore_insert_notification_from_event(
-          NEW.event_id,
-          recipient_id_value,
-          NEW.actor_id,
-          'message',
-          message_conversation_id,
-          NEW.data
-        );
-      END LOOP;
-    END IF;
-
-  ELSIF NEW.event_type = 'message.media_added' THEN
-
-    SELECT
-      m.conversation_id
-    INTO
-      message_conversation_id
-    FROM public.messages AS m
-    WHERE m.id = NEW.subject_id
-      AND m.deleted_at IS NULL;
-
-    IF message_conversation_id IS NOT NULL THEN
-      FOR recipient_id_value IN
-        SELECT cm.user_id
-        FROM public.conversation_members AS cm
-        JOIN public.profiles AS p
-          ON p.id = cm.user_id
-         AND p.account_status = 'active'
-        WHERE cm.conversation_id = message_conversation_id
-          AND cm.left_at IS NULL
-          AND cm.user_id IS DISTINCT FROM NEW.actor_id
-      LOOP
-        PERFORM private.agore_insert_notification_from_event(
-          NEW.event_id,
-          recipient_id_value,
-          NEW.actor_id,
-          'message',
-          message_conversation_id,
-          NEW.data
-        );
-      END LOOP;
-    END IF;
+    FOR recipient_id_value IN
+      SELECT cm.user_id
+      FROM public.conversation_members AS cm
+      JOIN public.profiles AS p
+        ON p.id = cm.user_id
+       AND p.account_status = 'active'
+      WHERE cm.conversation_id = NEW.target_id
+        AND cm.left_at IS NULL
+        AND cm.user_id IS DISTINCT FROM NEW.actor_id
+    LOOP
+      PERFORM private.agore_insert_notification_from_event(
+        NEW.event_id,
+        recipient_id_value,
+        NEW.actor_id,
+        'message',
+        NEW.target_id,
+        NEW.data
+      );
+    END LOOP;
 
   ELSIF NEW.event_type IN (
     'conversation.member_added',
@@ -447,6 +397,12 @@ BEGIN
           AND (
             cm.user_id IS DISTINCT FROM NEW.actor_id
             OR NEW.actor_id IS NULL
+          )
+          AND (
+            target_user_id IS NULL
+            OR cm.user_id IS NOT DISTINCT FROM target_user_id
+            OR NEW.event_type = 'conversation.updated'
+            OR NEW.event_type = 'conversation.member_added'
           )
       LOOP
         PERFORM private.agore_insert_notification_from_event(
@@ -487,6 +443,7 @@ AFTER INSERT
 ON private.agore_events
 FOR EACH ROW
 EXECUTE FUNCTION private.agore_notify_from_event();
+
 
 DO $$
 BEGIN

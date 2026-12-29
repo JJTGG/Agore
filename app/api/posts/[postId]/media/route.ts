@@ -225,11 +225,8 @@ export async function POST(
 
     duplicateSortOrders.add(item.sort_order);
 
-    if (
-      !item.storage_path.startsWith(
-        `${post.id}/`,
-      )
-    ) {
+    const segments = item.storage_path.split("/");
+    if (segments.length !== 2 || segments[0] !== post.id || !segments[1]) {
       return NextResponse.json(
         {
           error:
@@ -276,6 +273,15 @@ export async function POST(
     });
 
   if (mediaError) {
+    if (mediaError.code === "23505") {
+      return NextResponse.json({ error: "A media slot or upload is already attached to this post." }, { status: 409 });
+    }
+    if (mediaError.code === "23514") {
+      return NextResponse.json({ error: "The uploaded media could not be verified." }, { status: 400 });
+    }
+    if (mediaError.code === "42501") {
+      return NextResponse.json({ error: "You cannot attach media to this post." }, { status: 403 });
+    }
     console.error(
       "Failed to attach Agore post media:",
       mediaError,

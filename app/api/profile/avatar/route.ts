@@ -282,8 +282,6 @@ export async function POST(
       .update({
         avatar_path:
           newAvatarPath,
-        updated_at:
-          new Date().toISOString(),
       })
       .eq(
         "id",
@@ -439,8 +437,6 @@ export async function DELETE() {
       .from("profiles")
       .update({
         avatar_path: null,
-        updated_at:
-          new Date().toISOString(),
       })
       .eq(
         "id",

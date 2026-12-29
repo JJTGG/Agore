@@ -1,3 +1,4 @@
+
 CREATE OR REPLACE FUNCTION private.agore_notify_from_event()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -66,6 +67,12 @@ BEGIN
         NEW.target_id
       );
 
+    comment_parent_id :=
+      NULLIF(
+        NEW.data ->> 'parent_comment_id',
+        ''
+      )::uuid;
+
     SELECT
       p.author_id,
       c.parent_comment_id
@@ -128,9 +135,9 @@ BEGIN
     WHERE m.id = NEW.subject_id
       AND m.deleted_at IS NULL;
 
-    -- Media, voice and attachment messages are initially inserted
-    -- as NULL-content placeholders. Their notification is emitted
-    -- from message.media_added after finalization.
+    -- Media/voice/attachment messages are inserted first as a placeholder
+    -- with NULL content. Those are notified from message.media_added instead,
+    -- after the actual Storage object and message_media row exist.
     IF message_conversation_id IS NOT NULL
        AND message_content IS NOT NULL
     THEN

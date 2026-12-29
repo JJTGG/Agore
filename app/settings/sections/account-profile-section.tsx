@@ -25,6 +25,23 @@ type AccountProfileSectionProps = {
 
 const supabase = createClient();
 
+function getAccountTypeLabel(value: string | undefined) {
+  switch (value) {
+    case "personal":
+      return "Personal";
+    case "creator":
+      return "Creator";
+    case "organization":
+      return "Organization";
+    case "business":
+      return "Business (legacy)";
+    case "institution":
+      return "Institution (legacy)";
+    default:
+      return "Unspecified";
+  }
+}
+
 export default function AccountProfileSection({
   profile,
   accountEmail,
@@ -159,6 +176,21 @@ export default function AccountProfileSection({
             className="shrink-0 text-[var(--muted)] transition group-hover:translate-x-0.5 group-hover:text-[var(--accent)]"
           />
         </Link>
+
+        <div className="flex items-start gap-3 py-4">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--background)] text-[var(--muted)]">
+            <UserRound size={18} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-semibold">Account category</p>
+            <p className="mt-1 text-sm text-[var(--muted)]">
+              {getAccountTypeLabel(profile?.account_type)}
+            </p>
+            <p className="mt-1 text-xs leading-5 text-[var(--muted)]">
+              This describes your profile category. It does not grant verification or administrative permissions.
+            </p>
+          </div>
+        </div>
 
         <div className="flex items-start gap-3 py-4">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--background)] text-[var(--muted)]">

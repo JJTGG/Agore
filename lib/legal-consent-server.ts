@@ -8,6 +8,7 @@ import {
 } from "node:crypto";
 
 import { createAdminClient } from "@/lib/supabase/admin";
+import { assessV1AgeEligibility, preserveRecordedAgeAssurance } from "@/lib/identity/account-policy";
 
 export const LEGAL_DOCUMENT_VERSION = "2026-10-26-r2";
 export const LEGAL_CONSENT_COOKIE = "agore_legal_consent";
@@ -15,12 +16,16 @@ export const LEGAL_CONSENT_COOKIE = "agore_legal_consent";
 export type LegalConsentMode = "email" | "oauth";
 
 type LegalConsentClaims = {
-  version: 1;
+  version: 1 | 2;
   mode: LegalConsentMode;
   nonce: string;
   issuedAt: number;
   expiresAt: number;
   ageConfirmed: true;
+  ageCohort?: "teen" | "adult";
+  ageTransitionDate?: string | null;
+  countryCode?: string;
+  ageAssuranceMethod?: "self_attestation";
   termsVersion: string;
   privacyVersion: string;
   guidelinesVersion: string;
@@ -61,8 +66,20 @@ function signPayload(encodedPayload: string) {
 
 export function createLegalConsentToken(
   mode: LegalConsentMode,
-  email?: string,
+  email: string | undefined,
+  dateOfBirth: string,
+  countryCode: string,
 ) {
+  const ageAssessment = assessV1AgeEligibility(dateOfBirth);
+
+  if (!ageAssessment.eligible) {
+    throw new Error("Agoré accounts are available from age 16.");
+  }
+
+  if (!/^[A-Z]{2}$/.test(countryCode)) {
+    throw new Error("A valid two-letter country code is required.");
+  }
+
   if (mode === "email" && !email?.trim()) {
     throw new Error(
       "An email address is required for email signup consent.",
@@ -76,12 +93,16 @@ export function createLegalConsentToken(
       : 15 * 60;
 
   const claims: LegalConsentClaims = {
-    version: 1,
+    version: 2,
     mode,
     nonce: randomUUID(),
     issuedAt,
     expiresAt: issuedAt + lifetimeSeconds,
     ageConfirmed: true,
+    ageCohort: ageAssessment.cohort,
+    ageTransitionDate: ageAssessment.adultTransitionDate,
+    countryCode,
+    ageAssuranceMethod: "self_attestation",
     termsVersion: LEGAL_DOCUMENT_VERSION,
     privacyVersion: LEGAL_DOCUMENT_VERSION,
     guidelinesVersion: LEGAL_DOCUMENT_VERSION,
@@ -137,7 +158,7 @@ export function verifyLegalConsentToken(
     const now = Math.floor(Date.now() / 1000);
 
     if (
-      claims.version !== 1 ||
+      (claims.version !== 1 && claims.version !== 2) ||
       (claims.mode !== "email" && claims.mode !== "oauth") ||
       typeof claims.nonce !== "string" ||
       !claims.nonce ||
@@ -149,6 +170,23 @@ export function verifyLegalConsentToken(
       claims.guidelinesVersion !== LEGAL_DOCUMENT_VERSION ||
       claims.expiresAt <= now ||
       claims.issuedAt > now + 60
+    ) {
+      return null;
+    }
+
+    if (
+      claims.version === 2 &&
+      (
+        (claims.ageCohort !== "teen" && claims.ageCohort !== "adult") ||
+        typeof claims.countryCode !== "string" ||
+        !/^[A-Z]{2}$/.test(claims.countryCode) ||
+        claims.ageAssuranceMethod !== "self_attestation" ||
+        (claims.ageTransitionDate !== null &&
+          (typeof claims.ageTransitionDate !== "string" ||
+            !/^\d{4}-\d{2}-\d{2}$/.test(claims.ageTransitionDate))) ||
+        (claims.ageCohort === "adult" && claims.ageTransitionDate !== null) ||
+        (claims.ageCohort === "teen" && claims.ageTransitionDate === null)
+      )
     ) {
       return null;
     }
@@ -241,14 +279,45 @@ export async function recordLegalConsentForUser({
     return { ok: true };
   }
 
+  const recordedAt = new Date().toISOString();
+  const proposedAgeAssurance = claims.version === 2
+    ? {
+        cohort: claims.ageCohort,
+        transition_date: claims.ageTransitionDate,
+        country_code: claims.countryCode,
+        method: claims.ageAssuranceMethod,
+        assurance_level: "self_attested",
+        recorded_at: recordedAt,
+      }
+    : {
+        cohort: "adult",
+        transition_date: null,
+        country_code: null,
+        method: "legacy_18_plus_self_attestation",
+        assurance_level: "self_attested",
+        recorded_at: recordedAt,
+      };
+
+  const ageAssurance = preserveRecordedAgeAssurance(appMetadata, proposedAgeAssurance);
+  if (!ageAssurance) {
+    return {
+      ok: false,
+      status: 403,
+      reason: "The signup acknowledgement conflicts with the account's recorded age eligibility.",
+    };
+  }
+
   const acceptance = {
     token_id: claims.nonce,
     accepted_at: new Date(
       claims.issuedAt * 1000,
     ).toISOString(),
-    recorded_at: new Date().toISOString(),
+    recorded_at: recordedAt,
     age_confirmed: true,
-    age_confirmation_method: "self_attestation",
+    age_cohort: ageAssurance.cohort,
+    age_country_code: ageAssurance.country_code,
+    age_confirmation_method: ageAssurance.method,
+    age_assurance_level: ageAssurance.assurance_level,
     terms_version: claims.termsVersion,
     privacy_version: claims.privacyVersion,
     guidelines_version: claims.guidelinesVersion,
@@ -268,6 +337,7 @@ export async function recordLegalConsentForUser({
       app_metadata: {
         ...appMetadata,
         agore_legal_acceptance_history: nextHistory,
+        agore_age_assurance: ageAssurance,
       },
     });
 

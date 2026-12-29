@@ -203,7 +203,7 @@ export async function GET(
     data: mediaRows,
     error: mediaError,
     count,
-  } = await admin
+  } = await supabase
     .from("post_media")
     .select(
       `
@@ -233,6 +233,7 @@ export async function GET(
     .is("posts.deleted_at", null)
     .eq("posts.profiles.account_status", "active")
     .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
     .range(0, parsedQuery.data.limit - 1);
 
   if (mediaError) {

@@ -562,7 +562,7 @@ export async function PATCH(request: Request) {
 
   const input = parsed.data;
   const capability: AdminCapability =
-    input.type === "report"
+    input.type === "report" && input.action !== "disable_account"
       ? "moderation"
       : "users";
 

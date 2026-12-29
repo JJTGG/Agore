@@ -16,6 +16,7 @@ export type ActivityVisibility =
 export type ProfileSummary = {
   display_name: string;
   username: string;
+  account_type: string;
 };
 
 export type UserSettings = {

@@ -250,6 +250,19 @@ export async function POST(
     .single();
 
   if (reportError) {
+    // Another concurrent submission may have won the database uniqueness check.
+    if (reportError.code === "23505") {
+      return NextResponse.json(
+        { error: "You have already reported this profile." },
+        { status: 409 },
+      );
+    }
+    if (reportError.code === "42501") {
+      return NextResponse.json(
+        { error: "Report target is unavailable or reporting is not permitted." },
+        { status: 403 },
+      );
+    }
     console.error(
       "Failed to create Agore profile report:",
       reportError,

@@ -14,7 +14,6 @@ const groupConversationSchema = z.object({
 
 export async function POST(request: Request) {
   const supabase = await createClient();
-
   const {
     data: { user },
     error: userError,
@@ -28,7 +27,6 @@ export async function POST(request: Request) {
   }
 
   let body: unknown;
-
   try {
     body = await request.json();
   } catch {
@@ -39,7 +37,6 @@ export async function POST(request: Request) {
   }
 
   const parsedBody = groupConversationSchema.safeParse(body);
-
   if (!parsedBody.success) {
     return NextResponse.json(
       {
@@ -51,15 +48,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const name = parsedBody.data.name;
-  const description = parsedBody.data.description.trim();
-
   const memberIds = [
-    ...new Set(
-      parsedBody.data.memberIds.filter(
-        (memberId) => memberId !== user.id,
-      ),
-    ),
+    ...new Set(parsedBody.data.memberIds.filter((id) => id !== user.id)),
   ];
 
   if (memberIds.length === 0) {
@@ -77,141 +67,53 @@ export async function POST(request: Request) {
   }
 
   const admin = createAdminClient();
+  const { data, error } = await admin.rpc("agore_create_group", {
+    p_actor_id: user.id,
+    p_name: parsedBody.data.name,
+    p_description: parsedBody.data.description.trim(),
+    p_member_ids: memberIds,
+  });
 
-  const { data: targetProfiles, error: profilesError } = await admin
-    .from("profiles")
-    .select("id, display_name, username, avatar_path, account_status")
-    .in("id", memberIds)
-    .eq("account_status", "active");
-
-  if (profilesError) {
-    console.error(
-      "Failed to validate Agore group members:",
-      profilesError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to create the group." },
-      { status: 500 },
-    );
-  }
-
-  if (!targetProfiles || targetProfiles.length !== memberIds.length) {
-    return NextResponse.json(
-      { error: "One or more selected users are unavailable." },
-      { status: 400 },
-    );
-  }
-
-  // Include the creator and every selected participant so that
-  // block relationships between any two group participants
-  // are checked before the group is created.
-  const participantIds = [user.id, ...memberIds];
-
-  const {
-    data: blockRelationships,
-    error: blockError,
-  } = await admin
-    .from("blocks")
-    .select("blocker_id, blocked_id")
-    .in("blocker_id", participantIds)
-    .in("blocked_id", participantIds);
-
-  if (blockError) {
-    console.error(
-      "Failed to check Agore group member block relationships:",
-      blockError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to create the group." },
-      { status: 500 },
-    );
-  }
-
-  if ((blockRelationships ?? []).length > 0) {
-    return NextResponse.json(
-      {
-        error:
-          "You cannot create a group when selected members have an active block relationship.",
-      },
-      { status: 403 },
-    );
-  }
-
-  const {
-    data: conversation,
-    error: conversationError,
-  } = await admin
-    .from("conversations")
-    .insert({
-      type: "group",
-      created_by: user.id,
-      name,
-      description: description || null,
-    })
-    .select(`
-      id,
-      type,
-      created_by,
-      name,
-      description,
-      image_path,
-      last_message_at,
-      created_at,
-      updated_at
-    `)
-    .single();
-
-  if (conversationError || !conversation) {
-    console.error(
-      "Failed to create Agore group conversation:",
-      conversationError,
-    );
-
-    return NextResponse.json(
-      { error: "Unable to create the group." },
-      { status: 500 },
-    );
-  }
-
-  const members = [
-    {
-      conversation_id: conversation.id,
-      user_id: user.id,
-      role: "admin",
-    },
-    ...memberIds.map((memberId) => ({
-      conversation_id: conversation.id,
-      user_id: memberId,
-      role: "member",
-    })),
-  ];
-
-  const { error: membersError } = await admin
-    .from("conversation_members")
-    .insert(members);
-
-  if (membersError) {
-    console.error(
-      "Failed to create Agore group members:",
-      membersError,
-    );
-
-    const { error: cleanupError } = await admin
-      .from("conversations")
-      .delete()
-      .eq("id", conversation.id);
-
-    if (cleanupError) {
-      console.error(
-        "Failed to roll back incomplete Agore group creation:",
-        cleanupError,
+  if (error) {
+    if (error.code === "22023") {
+      return NextResponse.json(
+        { error: "The group details or selected members are invalid." },
+        { status: 400 },
       );
     }
 
+    if (error.code === "P0002") {
+      return NextResponse.json(
+        { error: "One or more selected users are unavailable." },
+        { status: 400 },
+      );
+    }
+
+    if (error.code === "42501") {
+      return NextResponse.json(
+        {
+          error:
+            "You cannot create a group when selected members have an active block relationship.",
+        },
+        { status: 403 },
+      );
+    }
+
+    console.error("Failed to create Agore group:", error);
     return NextResponse.json(
-      { error: "Unable to finish creating the group." },
+      { error: "Unable to create the group." },
+      { status: 500 },
+    );
+  }
+
+  const conversation = (
+    data as { conversation?: Record<string, unknown> } | null
+  )?.conversation;
+
+  if (!conversation || typeof conversation.id !== "string") {
+    console.error("Agore group creation returned an invalid result.");
+    return NextResponse.json(
+      { error: "Unable to verify the created group." },
       { status: 500 },
     );
   }
@@ -220,14 +122,8 @@ export async function POST(request: Request) {
     {
       conversation,
       members: [
-        {
-          id: user.id,
-          role: "admin",
-        },
-        ...memberIds.map((memberId) => ({
-          id: memberId,
-          role: "member",
-        })),
+        { id: user.id, role: "admin" },
+        ...memberIds.map((id) => ({ id, role: "member" })),
       ],
     },
     { status: 201 },

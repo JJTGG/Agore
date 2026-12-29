@@ -10,13 +10,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import { createClient } from "@/lib/supabase/browser";
+import { requiresMfaChallenge } from "@/lib/identity/account-policy";
 
 type Mode = "signin" | "signup" | "recovery";
 type OAuthProvider = "google";
 type ConsentMode = "email" | "oauth";
 
 const SIGNUP_LEGAL_ERROR =
-  "To create an account, confirm that you are at least 18 and accept the Terms of Service. You must also acknowledge the Privacy Policy and Community Guidelines.";
+  "Agoré requires users to be at least 16. Provide your date of birth and country, confirm that they are accurate, and accept the signup agreements.";
 
 type AgoreNativeWindow = Window & {
   __AGORE_NATIVE_OAUTH_CALLBACK?: string;
@@ -27,7 +28,9 @@ const NATIVE_OAUTH_CALLBACK_URL =
 
 async function requestLegalConsentToken(
   mode: ConsentMode,
-  email?: string,
+  email: string | undefined,
+  dateOfBirth: string,
+  countryCode: string,
 ) {
   const response = await fetch("/api/legal/consent-token", {
     method: "POST",
@@ -38,6 +41,8 @@ async function requestLegalConsentToken(
     body: JSON.stringify({
       mode,
       email,
+      dateOfBirth,
+      countryCode,
       ageConfirmed: true,
       legalAccepted: true,
     }),
@@ -121,6 +126,8 @@ export default function AuthPage() {
   const [mode, setMode] = useState<Mode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState("");
+  const [countryCode, setCountryCode] = useState("");
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [legalAccepted, setLegalAccepted] = useState(false);
   const [message, setMessage] = useState("");
@@ -290,7 +297,27 @@ export default function AuthPage() {
           return;
         }
 
-        router.replace("/home");
+        const {
+          data: assurance,
+          error: assuranceError,
+        } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+
+        if (assuranceError) {
+          throw assuranceError;
+        }
+
+        if (!active) {
+          return;
+        }
+
+        router.replace(
+          requiresMfaChallenge(
+            assurance.currentLevel,
+            assurance.nextLevel,
+          )
+            ? "/auth/mfa"
+            : "/home",
+        );
         router.refresh();
       } catch (caughtError) {
         if (!active) {
@@ -406,7 +433,10 @@ export default function AuthPage() {
     event.preventDefault();
     clearFeedback();
 
-    if (mode === "signup" && (!ageConfirmed || !legalAccepted)) {
+    if (
+      mode === "signup" &&
+      (!dateOfBirth || !countryCode || !ageConfirmed || !legalAccepted)
+    ) {
       setError(SIGNUP_LEGAL_ERROR);
       return;
     }
@@ -443,6 +473,8 @@ export default function AuthPage() {
           await requestLegalConsentToken(
             "email",
             normalizedEmail,
+            dateOfBirth,
+            countryCode,
           );
 
         const {
@@ -493,7 +525,23 @@ export default function AuthPage() {
         throw signinError;
       }
 
-      router.replace("/home");
+      const {
+        data: assurance,
+        error: assuranceError,
+      } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+
+      if (assuranceError) {
+        throw assuranceError;
+      }
+
+      router.replace(
+        requiresMfaChallenge(
+          assurance.currentLevel,
+          assurance.nextLevel,
+        )
+          ? "/auth/mfa"
+          : "/home",
+      );
       router.refresh();
     } catch (caughtError) {
       setError(
@@ -507,7 +555,10 @@ export default function AuthPage() {
   }
 
   async function handleOAuth(provider: OAuthProvider) {
-    if (mode === "signup" && (!ageConfirmed || !legalAccepted)) {
+    if (
+      mode === "signup" &&
+      (!dateOfBirth || !countryCode || !ageConfirmed || !legalAccepted)
+    ) {
       clearFeedback();
       setError(SIGNUP_LEGAL_ERROR);
       return;
@@ -519,7 +570,12 @@ export default function AuthPage() {
     try {
       const consentToken =
         mode === "signup"
-          ? await requestLegalConsentToken("oauth")
+          ? await requestLegalConsentToken(
+              "oauth",
+              undefined,
+              dateOfBirth,
+              countryCode,
+            )
           : undefined;
 
       const { error: oauthError } =
@@ -558,12 +614,16 @@ export default function AuthPage() {
 
       if (
         mode === "signup" &&
+        dateOfBirth &&
+        countryCode &&
         ageConfirmed &&
         legalAccepted
       ) {
         consentToken = await requestLegalConsentToken(
           "email",
           email.trim(),
+          dateOfBirth,
+          countryCode,
         );
       }
 
@@ -600,6 +660,8 @@ export default function AuthPage() {
 
   function switchMode(nextMode: Mode) {
     setMode(nextMode);
+    setDateOfBirth("");
+    setCountryCode("");
     setAgeConfirmed(false);
     setLegalAccepted(false);
     clearFeedback();
@@ -730,7 +792,45 @@ export default function AuthPage() {
             )}
 
             {mode === "signup" && (
-              <div className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--background)] p-4">
+              <div className="space-y-4 rounded-xl border border-[var(--border)] bg-[var(--background)] p-4">
+                <label className="block">
+                  <span className="mb-2 block text-sm font-medium">
+                    Date of birth
+                  </span>
+                  <input
+                    required
+                    type="date"
+                    value={dateOfBirth}
+                    onChange={(event) => setDateOfBirth(event.target.value)}
+                    autoComplete="bday"
+                    className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-3 outline-none transition focus:border-[var(--accent)]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-2 block text-sm font-medium">
+                    Country of residence
+                  </span>
+                  <input
+                    required
+                    type="text"
+                    minLength={2}
+                    maxLength={2}
+                    pattern="[A-Za-z]{2}"
+                    value={countryCode}
+                    onChange={(event) =>
+                      setCountryCode(event.target.value.toUpperCase().slice(0, 2))
+                    }
+                    placeholder="NG"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-3 uppercase outline-none transition focus:border-[var(--accent)]"
+                  />
+                  <span className="mt-2 block text-xs leading-5 text-[var(--muted)]">
+                    Enter the two-letter ISO country code, such as NG for Nigeria.
+                  </span>
+                </label>
+
                 <label className="flex items-start gap-3 text-sm leading-5">
                   <input
                     type="checkbox"
@@ -740,7 +840,7 @@ export default function AuthPage() {
                     className="mt-1 accent-[var(--accent)]"
                   />
                   <span>
-                    I confirm that I am at least 18 years old.
+                    I confirm that my date of birth and country are accurate and that I am at least 16 years old.
                   </span>
                 </label>
 

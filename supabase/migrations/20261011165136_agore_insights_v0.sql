@@ -33,8 +33,7 @@ create index if not exists agore_analytics_pageviews_user_idx
   where user_id is not null;
 
 alter table public.agore_analytics_pageviews enable row level security;
-revoke all on table public.agore_analytics_pageviews
-  from public, anon, authenticated, service_role;
+revoke all on table public.agore_analytics_pageviews from public, anon, authenticated, service_role;
 
 create or replace function public.agore_analytics_record_pageview(
   p_pageview_id uuid,
@@ -110,8 +109,7 @@ begin
   end if;
 
   if p_user_id is not null and exists (
-    select 1
-    from public.profiles profile
+    select 1 from public.profiles profile
     where profile.id = p_user_id
       and profile.account_status = 'active'
   ) then
@@ -140,25 +138,21 @@ begin
   )
   on conflict (pageview_id) do nothing;
 
-  if not found then
-    return false;
-  end if;
-
+  -- Opportunistic cleanup keeps the raw first-party telemetry bounded
+  -- without requiring a paid scheduler/cron service.
   if random() < 0.01 then
     delete from public.agore_analytics_pageviews
     where viewed_at < now() - interval '180 days';
   end if;
 
-  return true;
+  return found;
 end;
 $function$;
 
-revoke all on function public.agore_analytics_record_pageview(
-  uuid, uuid, uuid, uuid, text, text, text, text
-) from public, anon, authenticated;
-grant execute on function public.agore_analytics_record_pageview(
-  uuid, uuid, uuid, uuid, text, text, text, text
-) to service_role;
+revoke all on function public.agore_analytics_record_pageview(uuid,uuid,uuid,uuid,text,text,text,text)
+  from public, anon, authenticated;
+grant execute on function public.agore_analytics_record_pageview(uuid,uuid,uuid,uuid,text,text,text,text)
+  to service_role;
 
 create or replace function public.agore_admin_get_insights(
   p_actor_id uuid,
@@ -187,9 +181,7 @@ begin
 
   v_role := public.agore_get_admin_role(p_actor_id);
 
-  if v_role not in (
-    'founder', 'super_admin', 'platform_admin', 'moderator', 'analyst'
-  ) then
+  if v_role not in ('founder', 'super_admin', 'platform_admin', 'moderator', 'analyst') then
     raise exception 'Administrative access required'
       using errcode = '42501';
   end if;
@@ -211,38 +203,26 @@ begin
     'to', now(),
     'generatedAt', now(),
     'totalAccounts', (select count(*) from public.profiles),
-    'activeAccounts', (
-      select count(*) from public.profiles where account_status = 'active'
-    ),
-    'disabledAccounts', (
-      select count(*) from public.profiles where account_status = 'disabled'
-    ),
-    'visiblePosts', (
-      select count(*) from public.posts where deleted_at is null
-    ),
-    'visibleComments', (
-      select count(*) from public.comments where deleted_at is null
-    ),
+    'activeAccounts', (select count(*) from public.profiles where account_status = 'active'),
+    'disabledAccounts', (select count(*) from public.profiles where account_status = 'disabled'),
+    'visiblePosts', (select count(*) from public.posts where deleted_at is null),
+    'visibleComments', (select count(*) from public.comments where deleted_at is null),
     'currentReactions', (select count(*) from public.post_reactions),
     'currentReposts', (select count(*) from public.reposts),
     'currentFollows', (select count(*) from public.follows),
-    'currentMessages', (
-      select count(*) from public.messages where deleted_at is null
-    ),
-    'currentGroups', (
-      select count(*) from public.conversations where type = 'group'
-    ),
+    'currentMessages', (select count(*) from public.messages where deleted_at is null),
+    'currentGroups', (select count(*) from public.conversations where type = 'group'),
     'pageViews', (
       select count(*) from public.agore_analytics_pageviews
       where viewed_at >= v_start
     ),
     'visitors', (
-      select count(distinct visitor_id)
-      from public.agore_analytics_pageviews where viewed_at >= v_start
+      select count(distinct visitor_id) from public.agore_analytics_pageviews
+      where viewed_at >= v_start
     ),
     'sessions', (
-      select count(distinct session_id)
-      from public.agore_analytics_pageviews where viewed_at >= v_start
+      select count(distinct session_id) from public.agore_analytics_pageviews
+      where viewed_at >= v_start
     ),
     'returningVisitors', (
       select count(distinct recent.visitor_id)
@@ -256,7 +236,8 @@ begin
         )
     ),
     'newAccounts', (
-      select count(*) from public.profiles where created_at >= v_start
+      select count(*) from public.profiles
+      where created_at >= v_start
     ),
     'newPosts', (
       select count(*) from public.agore_events
@@ -285,13 +266,10 @@ begin
     ),
     'dau', (
       select count(distinct actor_id) from (
-        select user_id as actor_id
-        from public.agore_analytics_pageviews
-        where user_id is not null
-          and viewed_at >= now() - interval '1 day'
+        select user_id as actor_id from public.agore_analytics_pageviews
+        where user_id is not null and viewed_at >= now() - interval '1 day'
         union
-        select actor_id
-        from private.agore_events
+        select actor_id from private.agore_events
         where actor_id is not null
           and occurred_at >= now() - interval '1 day'
           and event_type in (
@@ -308,13 +286,10 @@ begin
     ),
     'wau', (
       select count(distinct actor_id) from (
-        select user_id as actor_id
-        from public.agore_analytics_pageviews
-        where user_id is not null
-          and viewed_at >= now() - interval '7 days'
+        select user_id as actor_id from public.agore_analytics_pageviews
+        where user_id is not null and viewed_at >= now() - interval '7 days'
         union
-        select actor_id
-        from private.agore_events
+        select actor_id from private.agore_events
         where actor_id is not null
           and occurred_at >= now() - interval '7 days'
           and event_type in (
@@ -331,13 +306,10 @@ begin
     ),
     'mau', (
       select count(distinct actor_id) from (
-        select user_id as actor_id
-        from public.agore_analytics_pageviews
-        where user_id is not null
-          and viewed_at >= now() - interval '30 days'
+        select user_id as actor_id from public.agore_analytics_pageviews
+        where user_id is not null and viewed_at >= now() - interval '30 days'
         union
-        select actor_id
-        from private.agore_events
+        select actor_id from private.agore_events
         where actor_id is not null
           and occurred_at >= now() - interval '30 days'
           and event_type in (
@@ -381,16 +353,11 @@ begin
       (occurred_at at time zone 'UTC')::date as day,
       count(*) filter (where event_type = 'post.created') as posts,
       count(*) filter (where event_type = 'comment.created') as comments,
-      count(*) filter (
-        where event_type in ('post.reaction.added', 'post.reaction.changed')
-      ) as reactions,
+      count(*) filter (where event_type in ('post.reaction.added','post.reaction.changed')) as reactions,
       count(*) filter (where event_type = 'repost.created') as reposts,
       count(*) filter (where event_type = 'follow.created') as follows,
       count(*) filter (where event_type = 'message.created') as messages,
-      count(*) filter (
-        where event_type = 'conversation.created'
-          and data->>'conversation_type' = 'group'
-      ) as groups_created
+      count(*) filter (where event_type = 'conversation.created' and data->>'conversation_type' = 'group') as groups_created
     from private.agore_events
     where occurred_at >= v_start
     group by 1
@@ -430,8 +397,7 @@ begin
   )
   into v_pages
   from (
-    select path, count(*) as page_views,
-      count(distinct visitor_id) as visitors
+    select path, count(*) as page_views, count(distinct visitor_id) as visitors
     from public.agore_analytics_pageviews
     where viewed_at >= v_start
     group by path
@@ -482,9 +448,7 @@ begin
   )
   into v_countries
   from (
-    select country_code,
-      count(*) as page_views,
-      count(distinct visitor_id) as visitors
+    select country_code, count(*) as page_views, count(distinct visitor_id) as visitors
     from public.agore_analytics_pageviews
     where viewed_at >= v_start
       and country_code is not null
@@ -510,7 +474,7 @@ begin
 end;
 $function$;
 
-revoke all on function public.agore_admin_get_insights(uuid, integer)
+revoke all on function public.agore_admin_get_insights(uuid,integer)
   from public, anon, authenticated;
-grant execute on function public.agore_admin_get_insights(uuid, integer)
+grant execute on function public.agore_admin_get_insights(uuid,integer)
   to service_role;

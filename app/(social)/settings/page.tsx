@@ -163,7 +163,7 @@ export default function SettingsPage() {
         ] = await Promise.all([
           supabase
             .from("profiles")
-            .select("display_name, username")
+            .select("display_name, username, account_type")
             .eq("id", user.id)
             .maybeSingle(),
 

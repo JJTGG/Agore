@@ -1,7 +1,7 @@
 
 # Agoré Database and Migration Guide
 
-**Status:** Migration reconciliation in progress; controlled audio-call history repair prepared.  
+**Status:** Nine historical sources verified against production ledger SQL on 19 December 2026. Controlled audio-call history repair remains pending.  
 **Last reviewed:** 13 December 2026.
 
 ## 1. Purpose
@@ -59,7 +59,7 @@ The results were:
 
 ### 3.1 Historical SQL sources missing from Git
 
-The following production versions have no matching SQL source in the canonical migration directory:
+The following production versions were missing from the canonical migration directory at the 13 December inventory; they are now present and verified:
 
 ```text
 20261006171109_agore_v0_foundation
@@ -73,19 +73,9 @@ The following production versions have no matching SQL source in the canonical m
 20261011165600_agore_insights_pageview_return_fix
 ```
 
-GitHub path-history checks did not recover these SQL files.
+On 19 December 2026, read-only inspection of the production migration ledger confirmed a single recorded SQL statement entry for each of the nine versions. The restored files on the V1 branch match all nine ledger entries after trimming only outer spaces, tabs and line breaks. The comparison used MD5 as an equality check, not as a cryptographic signature. See the reconciliation report for the exact hashes.
 
-Some corresponding database effects are visible in production, including Realtime publication entries, Realtime policies, the forwarded-message reference column, and returning-visitor analytics calculations.
-
-Those selected objects do not prove complete equivalence with the original migration SQL.
-
-Do not invent replacement SQL and present it as the original migration.
-
-Do not recreate an entire historical migration based solely on the current database schema.
-
-Recover the original sources from trusted historical copies, branches, backups, or other verifiable project records. Compare their contents and integrity evidence before restoring them to the canonical directory.
-
-Where the original source cannot be recovered, preserve the discrepancy in the reconciliation report.
+This resolves the nine missing-source discrepancies. It does not prove every migration was reproduced on an isolated Supabase stack, resolve the audio-call history-only repair, or authorize any production modification.
 
 ### 3.2 Audio-call migration missing from production history
 
@@ -344,7 +334,7 @@ Outstanding:
 - [ ] Configure the GitHub production environment secrets and reviewer protection.
 - [ ] Dispatch the guarded audio-call history-repair workflow.
 - [ ] Verify that `20261012125500` is recorded in production.
-- [ ] Recover and verify the nine missing historical migration sources.
+- [x] Recover and verify the nine missing historical migration sources.
 - [ ] Reconcile any remaining differences between original SQL, production schema, and migration history.
 - [ ] Establish a repeatable migration workflow for future database changes.
 
@@ -356,3 +346,24 @@ Until these items are resolved, do not describe the repository migration history
 - [Supabase CLI migration repair](https://supabase.com/docs/reference/cli/supabase-migration-repair)
 - [Supabase CLI database query](https://supabase.com/docs/reference/cli/supabase-db-query)
 - [Supabase CLI setup action](https://github.com/supabase/setup-cli)
+
+## Database privilege regression tests
+
+The SEC-01/SEC-02 privilege and membership-trigger fixture runs against a
+**disposable PostgreSQL 17 database**. It drops and recreates the profiles,
+conversations, and conversation_members tables in the selected database.
+Never point it at production, staging, or any database containing data that
+must be retained.
+
+Set **TEST_DATABASE_URL** to a dedicated test database and run:
+
+```bash
+TEST_DATABASE_URL='postgresql://.../agore_security_test' \
+  ./scripts/test-database-security.sh
+```
+
+The fixture verifies profile column-level privileges, removal of direct
+membership writes for API roles, preservation of service-role writes, and
+database enforcement against demoting, removing, or deleting the final active
+group administrator. GitHub Actions provisions a fresh PostgreSQL 17 service
+and runs this fixture on the normal CI checks.

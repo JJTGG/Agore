@@ -1,12 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
-import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import {
+  escapeLikePattern,
+  postgrestLikePattern,
+} from "@/lib/search/postgrest-like";
 
 const searchSchema = z.object({
   q: z.string().trim().min(2).max(50).optional(),
   limit: z.coerce.number().int().min(1).max(30).default(20),
+  peopleOffset: z.coerce.number().int().min(0).max(100000).default(0),
+  postsOffset: z.coerce.number().int().min(0).max(100000).default(0),
 });
 
 type Profile = {
@@ -54,10 +59,6 @@ type Group = {
   updated_at: string;
 };
 
-function escapeSearchTerm(value: string) {
-  return value.replace(/[%_]/g, "\\$&");
-}
-
 async function getAuthenticatedUser() {
   const supabase = await createClient();
 
@@ -70,37 +71,7 @@ async function getAuthenticatedUser() {
     return null;
   }
 
-  return user;
-}
-
-async function getBlockedUserIds(
-  admin: ReturnType<typeof createAdminClient>,
-  userId: string,
-) {
-  const { data, error } = await admin
-    .from("blocks")
-    .select("blocker_id, blocked_id")
-    .or(
-      `blocker_id.eq.${userId},blocked_id.eq.${userId}`,
-    );
-
-  if (error) {
-    console.error(
-      "Failed to load Agore block relationships for discovery:",
-      error,
-    );
-
-    throw new Error("Unable to prepare discovery.");
-  }
-
-  const blockedIds = new Set<string>([userId]);
-
-  for (const relationship of data ?? []) {
-    blockedIds.add(relationship.blocker_id);
-    blockedIds.add(relationship.blocked_id);
-  }
-
-  return Array.from(blockedIds);
+  return { user, supabase };
 }
 
 function excludeIds<T extends { not: Function }>(
@@ -141,9 +112,9 @@ function normalizePost(post: PostQueryRow): Post {
 }
 
 export async function GET(request: Request) {
-  const user = await getAuthenticatedUser();
+  const auth = await getAuthenticatedUser();
 
-  if (!user) {
+  if (!auth) {
     return NextResponse.json(
       {
         error: "Authentication required.",
@@ -152,6 +123,7 @@ export async function GET(request: Request) {
     );
   }
 
+  const { user, supabase } = auth;
   const { searchParams } = new URL(request.url);
 
   const rawQuery = searchParams.get("q")?.trim() ?? "";
@@ -159,6 +131,8 @@ export async function GET(request: Request) {
   const parsedQuery = searchSchema.safeParse({
     q: rawQuery || undefined,
     limit: searchParams.get("limit") ?? undefined,
+    peopleOffset: searchParams.get("peopleOffset") ?? undefined,
+    postsOffset: searchParams.get("postsOffset") ?? undefined,
   });
 
   if (!parsedQuery.success) {
@@ -175,28 +149,12 @@ export async function GET(request: Request) {
   const queryText = parsedQuery.data.q ?? "";
   const isDiscovery = queryText.length === 0;
   const limit = parsedQuery.data.limit;
+  const peopleOffset = parsedQuery.data.peopleOffset;
+  const postsOffset = parsedQuery.data.postsOffset;
 
   const searchTerm = isDiscovery
     ? null
-    : escapeSearchTerm(queryText);
-
-  const admin = createAdminClient();
-
-  let blockedUserIds: string[];
-
-  try {
-    blockedUserIds = await getBlockedUserIds(
-      admin,
-      user.id,
-    );
-  } catch {
-    return NextResponse.json(
-      {
-        error: "Unable to prepare discovery.",
-      },
-      { status: 500 },
-    );
-  }
+    : escapeLikePattern(queryText);
 
   /*
    * Discovery should prioritize people the current user has
@@ -206,40 +164,47 @@ export async function GET(request: Request) {
   let followedIds: string[] = [];
 
   if (isDiscovery) {
-    const {
-      data: follows,
-      error: followsError,
-    } = await admin
-      .from("follows")
-      .select("following_id")
-      .eq("follower_id", user.id);
+    const follows: Array<{ following_id: string }> = [];
+    const pageSize = 500;
 
-    if (followsError) {
-      console.error(
-        "Failed to load Agore following relationships:",
-        followsError,
-      );
+    for (let offset = 0; ; offset += pageSize) {
+      const {
+        data: pageData,
+        error: followsError,
+      } = await supabase
+        .from("follows")
+        .select("following_id")
+        .eq("follower_id", user.id)
+        .order("following_id", { ascending: true })
+        .range(offset, offset + pageSize - 1);
 
-      return NextResponse.json(
-        {
-          error: "Unable to prepare discovery.",
-        },
-        { status: 500 },
-      );
+      if (followsError) {
+        console.error(
+          "Failed to load Agore following relationships:",
+          followsError,
+        );
+
+        return NextResponse.json(
+          {
+            error: "Unable to prepare discovery.",
+          },
+          { status: 500 },
+        );
+      }
+
+      const page = pageData ?? [];
+      follows.push(...page);
+      if (page.length < pageSize) break;
     }
 
     followedIds = [
-      ...new Set(
-        (follows ?? []).map(
-          (follow) => follow.following_id,
-        ),
-      ),
+      ...new Set(follows.map((follow) => follow.following_id)),
     ];
   }
 
   const discoveryExcludedIds = [
     ...new Set([
-      ...blockedUserIds,
+      user.id,
       ...followedIds,
     ]),
   ];
@@ -251,33 +216,33 @@ export async function GET(request: Request) {
    *   the viewer has not followed.
    * - Both modes exclude the viewer and blocked accounts.
    */
-  let peopleQuery = admin
-    .from("profiles")
+  let peopleQuery = supabase
+    .from("agore_discoverable_profiles")
     .select(
       "id, display_name, username, bio, avatar_path, created_at",
     )
-    .eq("account_status", "active")
     .order(
       isDiscovery ? "created_at" : "username",
       {
         ascending: !isDiscovery,
       },
     )
-    .limit(
-      isDiscovery ? Math.min(limit, 12) : limit,
-    );
+    // A unique secondary key keeps equal primary sort values deterministic
+    // across offset-paginated requests.
+    .order("id", { ascending: !isDiscovery })
+    .range(peopleOffset, peopleOffset + limit);
 
   peopleQuery = excludeIds(
     peopleQuery,
     "id",
     isDiscovery
       ? discoveryExcludedIds
-      : blockedUserIds,
+      : [],
   );
 
   if (searchTerm) {
     peopleQuery = peopleQuery.or(
-      `username.ilike.${searchTerm}%,display_name.ilike.%${searchTerm}%`,
+      `username.ilike.${postgrestLikePattern(queryText, "prefix")},display_name.ilike.${postgrestLikePattern(queryText)}`,
     );
   }
 
@@ -290,7 +255,7 @@ export async function GET(request: Request) {
    * Discovery mode surfaces recent posts from active accounts
    * the viewer has not followed, excluding blocked accounts.
    */
-  let postsQuery = admin
+  let postsQuery = supabase
     .from("posts")
     .select(
       `
@@ -324,18 +289,16 @@ export async function GET(request: Request) {
     .order("created_at", {
       ascending: false,
     })
-    .limit(
-      isDiscovery ? Math.min(limit, 20) : limit,
-    );
+    // created_at is not unique; id provides a stable tie-breaker.
+    .order("id", { ascending: false })
+    .range(postsOffset, postsOffset + limit);
 
   postsQuery = excludeIds(
     postsQuery,
     "author_id",
     isDiscovery
       ? discoveryExcludedIds
-      : blockedUserIds.filter(
-          (id) => id !== user.id,
-        ),
+      : [],
   );
 
   if (searchTerm) {
@@ -353,19 +316,40 @@ export async function GET(request: Request) {
   let groups: Group[] = [];
 
   if (searchTerm) {
+    /*
+     * Group visibility is enforced by the authenticated conversations
+     * SELECT policy. Do not use the service-role client here: membership
+     * can change between a separate membership lookup and the group query.
+     */
     const {
-      data: memberships,
-      error: membershipError,
-    } = await admin
-      .from("conversation_members")
-      .select("conversation_id")
-      .eq("user_id", user.id)
-      .is("left_at", null);
+      data: groupRows,
+      error: groupsError,
+    } = await supabase
+      .from("conversations")
+      .select(
+        `
+          id,
+          name,
+          description,
+          image_path,
+          created_by,
+          created_at,
+          updated_at
+        `,
+      )
+      .eq("type", "group")
+      .or(
+        `name.ilike.${postgrestLikePattern(queryText)},description.ilike.${postgrestLikePattern(queryText)}`,
+      )
+      .order("updated_at", {
+        ascending: false,
+      })
+      .limit(limit);
 
-    if (membershipError) {
+    if (groupsError) {
       console.error(
-        "Failed to load Agore group memberships for search:",
-        membershipError,
+        "Failed to search Agore groups:",
+        groupsError,
       );
 
       return NextResponse.json(
@@ -376,57 +360,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const groupConversationIds = [
-      ...new Set(
-        (memberships ?? []).map(
-          (membership) => membership.conversation_id,
-        ),
-      ),
-    ];
-
-    if (groupConversationIds.length > 0) {
-      const {
-        data: groupRows,
-        error: groupsError,
-      } = await admin
-        .from("conversations")
-        .select(
-          `
-            id,
-            name,
-            description,
-            image_path,
-            created_by,
-            created_at,
-            updated_at
-          `,
-        )
-        .eq("type", "group")
-        .in("id", groupConversationIds)
-        .or(
-          `name.ilike.%${searchTerm}%,description.ilike.%${searchTerm}%`,
-        )
-        .order("updated_at", {
-          ascending: false,
-        })
-        .limit(limit);
-
-      if (groupsError) {
-        console.error(
-          "Failed to search Agore groups:",
-          groupsError,
-        );
-
-        return NextResponse.json(
-          {
-            error: "Unable to search groups.",
-          },
-          { status: 500 },
-        );
-      }
-
-      groups = (groupRows ?? []) as Group[];
-    }
+    groups = (groupRows ?? []) as Group[];
   }
 
   const [
@@ -471,10 +405,13 @@ export async function GET(request: Request) {
     );
   }
 
-  const people = (peopleRows ?? []) as Profile[];
+  const peopleHasMore = (peopleRows ?? []).length > limit;
+  const postsHasMore = (postRows ?? []).length > limit;
+
+  const people = ((peopleRows ?? []).slice(0, limit)) as Profile[];
 
   const posts = (
-    (postRows ?? []) as unknown as PostQueryRow[]
+    ((postRows ?? []).slice(0, limit)) as unknown as PostQueryRow[]
   ).map(normalizePost);
 
   /*
@@ -487,7 +424,7 @@ export async function GET(request: Request) {
     const {
       data: matchingFollows,
       error: followingError,
-    } = await admin
+    } = await supabase
       .from("follows")
       .select("following_id")
       .eq("follower_id", user.id)
@@ -526,5 +463,6 @@ export async function GET(request: Request) {
     posts,
     groups,
     followingIds,
+    pagination: { peopleHasMore, postsHasMore },
   });
 }

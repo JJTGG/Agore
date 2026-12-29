@@ -4,441 +4,102 @@ import { z } from "zod";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
-const userIdSchema = z.uuid();
+const querySchema = z.object({
+  direction: z.enum(["both", "followers", "following"]).default("both"),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  afterAt: z.iso.datetime({ offset: true }).optional(),
+  afterId: z.uuid().optional(),
+}).refine((value) =>
+  Boolean(value.afterAt) === Boolean(value.afterId) &&
+    (value.direction !== "both" || !value.afterAt),
+  "Invalid connection cursor.",
+);
 
-const relationshipSelect =
-  "follower_id, following_id, created_at";
-
-type RouteContext = {
-  params: Promise<{
-    userId: string;
-  }>;
-};
-
-type FollowRow = {
-  follower_id: string;
-  following_id: string;
-  created_at: string;
-};
-
-type ProfileRow = {
+type RouteContext = { params: Promise<{ userId: string }> };
+type Direction = "followers" | "following";
+type Connection = {
   id: string;
   display_name: string;
   username: string;
   avatar_path: string | null;
-  account_status: string;
+  created_at: string;
 };
 
-type BlockRow = {
-  blocker_id: string;
-  blocked_id: string;
-};
-
-function getCounterpartyId(
-  row: FollowRow,
-  direction: "followers" | "following",
-) {
-  return direction === "followers"
-    ? row.follower_id
-    : row.following_id;
+function privateJson(body: unknown, status = 200) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "Cache-Control": "private, no-store", Vary: "Cookie" },
+  });
 }
 
-async function getAuthenticatedUser() {
+export async function GET(request: Request, context: RouteContext) {
   const supabase = await createClient();
+  const { data: { user }, error: authError } = await supabase.auth.getUser();
+  if (authError || !user) return privateJson({ error: "Authentication required." }, 401);
 
-  const {
-    data: { user },
-    error,
-  } = await supabase.auth.getUser();
+  const { userId } = await context.params;
+  const target = z.uuid().safeParse(userId);
+  if (!target.success) return privateJson({ error: "Invalid user ID." }, 400);
 
-  if (error || !user) {
+  const params = new URL(request.url).searchParams;
+  const parsed = querySchema.safeParse({
+    direction: params.get("direction") ?? undefined,
+    limit: params.get("limit") ?? undefined,
+    afterAt: params.get("afterAt") ?? undefined,
+    afterId: params.get("afterId") ?? undefined,
+  });
+  if (!parsed.success) return privateJson({ error: "Invalid connection parameters." }, 400);
+  const { direction, limit, afterAt, afterId } = parsed.data;
+  const targetId = target.data;
+
+  // Only the exact target/viewer block pair needs privileged lookup, to
+  // preserve the explicit outgoing-block state without exposing incoming blocks.
+  const admin = createAdminClient();
+  const [profile, blocks] = await Promise.all([
+    supabase.from("profiles").select("id, account_status").eq("id", targetId).maybeSingle(),
+    admin.from("blocks").select("blocker_id, blocked_id")
+      .or(`and(blocker_id.eq.${user.id},blocked_id.eq.${targetId}),and(blocker_id.eq.${targetId},blocked_id.eq.${user.id})`),
+  ]);
+  if (profile.error || blocks.error) {
+    console.error("Failed to resolve Agore connection access:", profile.error ?? blocks.error);
+    return privateJson({ error: "Unable to load profile connections." }, 500);
+  }
+  if (!profile.data || profile.data.account_status !== "active" ||
+      blocks.data?.some((row) => row.blocker_id === targetId && row.blocked_id === user.id)) {
+    return privateJson({ error: "Profile not found." }, 404);
+  }
+  if (blocks.data?.some((row) => row.blocker_id === user.id && row.blocked_id === targetId)) {
+    return privateJson({ blocked: true, followers: [], following: [], cursors: { followers: null, following: null } });
+  }
+
+  const empty = { rows: [] as Connection[], cursor: null as { afterAt: string; afterId: string } | null };
+  async function loadPage(kind: Direction) {
+    if (direction !== "both" && direction !== kind) return empty;
+    const { data, error } = await supabase.rpc("agore_connection_page", {
+      p_target_id: targetId, p_direction: kind, p_limit: limit,
+      p_after_at: afterAt ?? null, p_after_id: afterId ?? null,
+    });
+    if (error) throw new Error("Agore connection query failed.");
+    const records = (data ?? []) as Connection[];
+    const rows = records.slice(0, limit);
+    const last = rows[rows.length - 1];
     return {
-      supabase,
-      user: null,
+      rows,
+      cursor: records.length > limit && last
+        ? { afterAt: last.created_at, afterId: last.id }
+        : null,
     };
   }
 
-  return {
-    supabase,
-    user,
-  };
-}
-
-export async function GET(
-  _: Request,
-  context: RouteContext,
-) {
-  const { user } =
-    await getAuthenticatedUser();
-
-  if (!user) {
-    return NextResponse.json(
-      {
-        error:
-          "Authentication required.",
-      },
-      {
-        status: 401,
-      },
-    );
-  }
-
-  const { userId } =
-    await context.params;
-
-  const parsedUserId =
-    userIdSchema.safeParse(
-      userId,
-    );
-
-  if (!parsedUserId.success) {
-    return NextResponse.json(
-      {
-        error:
-          "Invalid user ID.",
-      },
-      {
-        status: 400,
-      },
-    );
-  }
-
-  const targetUserId =
-    parsedUserId.data;
-
-  const admin =
-    createAdminClient();
-
-  const [
-    profileResult,
-    blockResult,
-    followersResult,
-    followingResult,
-  ] = await Promise.all([
-    admin
-      .from("profiles")
-      .select(
-        "id, account_status",
-      )
-      .eq(
-        "id",
-        targetUserId,
-      )
-      .maybeSingle(),
-
-    admin
-      .from("blocks")
-      .select(
-        "blocker_id, blocked_id",
-      )
-      .or(
-        `and(blocker_id.eq.${user.id},blocked_id.eq.${targetUserId}),and(blocker_id.eq.${targetUserId},blocked_id.eq.${user.id})`,
-      )
-      .limit(1),
-
-    admin
-      .from("follows")
-      .select(
-        relationshipSelect,
-      )
-      .eq(
-        "following_id",
-        targetUserId,
-      )
-      .order(
-        "created_at",
-        {
-          ascending: false,
-        },
-      )
-      .limit(200),
-
-    admin
-      .from("follows")
-      .select(
-        relationshipSelect,
-      )
-      .eq(
-        "follower_id",
-        targetUserId,
-      )
-      .order(
-        "created_at",
-        {
-          ascending: false,
-        },
-      )
-      .limit(200),
-  ]);
-
-  if (
-    profileResult.error ||
-    blockResult.error ||
-    followersResult.error ||
-    followingResult.error
-  ) {
-    console.error(
-      "Failed to load Agore profile connections:",
-      {
-        profileError:
-          profileResult.error,
-        blockError:
-          blockResult.error,
-        followersError:
-          followersResult.error,
-        followingError:
-          followingResult.error,
-      },
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          "Unable to load profile connections.",
-      },
-      {
-        status: 500,
-      },
-    );
-  }
-
-  const profile =
-    profileResult.data;
-
-  if (
-    !profile ||
-    profile.account_status !==
-      "active"
-  ) {
-    return NextResponse.json(
-      {
-        error:
-          "Profile not found.",
-      },
-      {
-        status: 404,
-      },
-    );
-  }
-
-  const blockRelationships =
-    (blockResult.data ??
-      []) as BlockRow[];
-
-  const targetBlockedViewer =
-    blockRelationships.some(
-      (relationship) =>
-        relationship.blocker_id ===
-          targetUserId &&
-        relationship.blocked_id ===
-          user.id,
-    );
-
-  const viewerBlockedTarget =
-    blockRelationships.some(
-      (relationship) =>
-        relationship.blocker_id ===
-          user.id &&
-        relationship.blocked_id ===
-          targetUserId,
-    );
-
-  if (targetBlockedViewer) {
-    return NextResponse.json(
-      {
-        error:
-          "Profile not found.",
-      },
-      {
-        status: 404,
-      },
-    );
-  }
-
-  if (viewerBlockedTarget) {
-    return NextResponse.json({
-      blocked: true,
-      followers: [],
-      following: [],
-    });
-  }
-
-  const followers =
-    (followersResult.data ??
-      []) as FollowRow[];
-
-  const following =
-    (followingResult.data ??
-      []) as FollowRow[];
-
-  const connectionIds = [
-    ...new Set([
-      ...followers.map(
-        (row) =>
-          row.follower_id,
-      ),
-      ...following.map(
-        (row) =>
-          row.following_id,
-      ),
-    ]),
-  ];
-
-  if (
-    connectionIds.length === 0
-  ) {
-    return NextResponse.json({
+  try {
+    const [followers, following] = await Promise.all([loadPage("followers"), loadPage("following")]);
+    return privateJson({
       blocked: false,
-      followers: [],
-      following: [],
+      followers: followers.rows,
+      following: following.rows,
+      cursors: { followers: followers.cursor, following: following.cursor },
     });
+  } catch {
+    return privateJson({ error: "Unable to load profile connections." }, 500);
   }
-
-  const [
-    profilesResult,
-    viewerBlocksResult,
-  ] = await Promise.all([
-    admin
-      .from("profiles")
-      .select(
-        "id, display_name, username, avatar_path, account_status",
-      )
-      .in(
-        "id",
-        connectionIds,
-      )
-      .eq(
-        "account_status",
-        "active",
-      ),
-
-    admin
-      .from("blocks")
-      .select(
-        "blocker_id, blocked_id",
-      )
-      .or(
-        `blocker_id.eq.${user.id},blocked_id.eq.${user.id}`,
-      ),
-  ]);
-
-  if (
-    profilesResult.error ||
-    viewerBlocksResult.error
-  ) {
-    console.error(
-      "Failed to resolve Agore visible profile connections:",
-      {
-        profilesError:
-          profilesResult.error,
-        viewerBlocksError:
-          viewerBlocksResult.error,
-      },
-    );
-
-    return NextResponse.json(
-      {
-        error:
-          "Unable to load profile connections.",
-      },
-      {
-        status: 500,
-      },
-    );
-  }
-
-  const profiles =
-    (profilesResult.data ??
-      []) as ProfileRow[];
-
-  const viewerBlockRows =
-    (viewerBlocksResult.data ??
-      []) as BlockRow[];
-
-  const blockedConnectionIds =
-    new Set(
-      viewerBlockRows.map(
-        (relationship) =>
-          relationship.blocker_id ===
-          user.id
-            ? relationship.blocked_id
-            : relationship.blocker_id,
-      ),
-    );
-
-  const profileMap =
-    new Map(
-      profiles.map(
-        (connection) => [
-          connection.id,
-          connection,
-        ],
-      ),
-    );
-
-  function normalizeConnections(
-    rows: FollowRow[],
-    direction:
-      | "followers"
-      | "following",
-  ) {
-    return rows
-      .map((row) => {
-        const connectionId =
-          getCounterpartyId(
-            row,
-            direction,
-          );
-
-        const connection =
-          profileMap.get(
-            connectionId,
-          );
-
-        if (
-          !connection ||
-          blockedConnectionIds.has(
-            connectionId,
-          )
-        ) {
-          return null;
-        }
-
-        return {
-          id: connection.id,
-          display_name:
-            connection.display_name,
-          username:
-            connection.username,
-          avatar_path:
-            connection.avatar_path,
-          created_at:
-            row.created_at,
-        };
-      })
-      .filter(
-        (
-          connection,
-        ): connection is NonNullable<
-          typeof connection
-        > =>
-          connection !==
-          null,
-      )
-      .slice(0, 100);
-  }
-
-  return NextResponse.json({
-    blocked: false,
-    followers:
-      normalizeConnections(
-        followers,
-        "followers",
-      ),
-    following:
-      normalizeConnections(
-        following,
-        "following",
-      ),
-  });
 }

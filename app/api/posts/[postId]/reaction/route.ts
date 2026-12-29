@@ -50,6 +50,7 @@ async function getVisiblePost(
     .from("posts")
     .select("id, author_id")
     .eq("id", postId)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (error) {
@@ -82,9 +83,9 @@ export async function POST(request: Request, context: RouteContext) {
 
   const { postId } = await context.params;
 
-  if (!postId) {
+  if (!z.uuid().safeParse(postId).success) {
     return NextResponse.json(
-      { error: "Post ID is required." },
+      { error: "Invalid post ID." },
       { status: 400 },
     );
   }
@@ -168,6 +169,9 @@ export async function POST(request: Request, context: RouteContext) {
     .single();
 
   if (reactionError) {
+    if (reactionError.code === "42501") {
+      return NextResponse.json({ error: "This post is no longer available for interaction." }, { status: 403 });
+    }
     console.error(
       "Failed to save Agore post reaction:",
       reactionError,
@@ -206,9 +210,9 @@ export async function DELETE(_: Request, context: RouteContext) {
 
   const { postId } = await context.params;
 
-  if (!postId) {
+  if (!z.uuid().safeParse(postId).success) {
     return NextResponse.json(
-      { error: "Post ID is required." },
+      { error: "Invalid post ID." },
       { status: 400 },
     );
   }

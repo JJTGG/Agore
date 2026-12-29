@@ -107,6 +107,7 @@ type Insights = {
   retention: RetentionData;
   role?: string;
   error?: string;
+  code?: string;
 };
 
 const numberFormat = new Intl.NumberFormat("en-NG");
@@ -252,6 +253,7 @@ export default function AgoreInsightsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [denied, setDenied] = useState(false);
+  const [mfaEnrollmentRequired, setMfaEnrollmentRequired] = useState(false);
 
   const loadInsights = useCallback(
     async (manual = false) => {
@@ -263,6 +265,7 @@ export default function AgoreInsightsPage() {
 
       setError("");
       setDenied(false);
+      setMfaEnrollmentRequired(false);
 
       try {
         const response = await fetch(
@@ -286,6 +289,9 @@ export default function AgoreInsightsPage() {
         if (!response.ok) {
           if (response.status === 403) {
             setDenied(true);
+          }
+          if (payload.code === "ADMIN_MFA_ENROLLMENT_REQUIRED") {
+            setMfaEnrollmentRequired(true);
           }
 
           throw new Error(
@@ -457,6 +463,14 @@ export default function AgoreInsightsPage() {
             {denied ? "Access denied" : "Analytics unavailable"}
           </p>
           <p className="mt-1">{error}</p>
+          {mfaEnrollmentRequired ? (
+            <Link
+              href="/settings"
+              className="mt-3 inline-flex font-semibold underline"
+            >
+              Open Login &amp; Security settings
+            </Link>
+          ) : null}
         </section>
       ) : null}
 

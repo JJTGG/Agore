@@ -18,11 +18,6 @@ type BlockRow = {
   blocked_id: string;
 };
 
-type ConnectionFollowRow = {
-  follower_id?: string;
-  following_id?: string;
-};
-
 type VerificationGrant = {
   verification_kind: "agore_official" | "official" | "paid";
   verified_at: string;
@@ -31,47 +26,6 @@ type VerificationGrant = {
 };
 
 type ActiveVerificationKind = "agore_official" | "paid" | null;
-
-function getBlockedConnectionIds(
-  rows: BlockRow[],
-  viewerId: string,
-) {
-  return new Set(
-    rows.map((relationship) =>
-      relationship.blocker_id === viewerId
-        ? relationship.blocked_id
-        : relationship.blocker_id,
-    ),
-  );
-}
-
-function countVisibleConnections(
-  rows: ConnectionFollowRow[],
-  blockedConnectionIds: Set<string>,
-  activeConnectionIds: Set<string>,
-  direction: "followers" | "following",
-) {
-  const ids = new Set<string>();
-
-  for (const row of rows) {
-    const connectionId =
-      direction === "followers"
-        ? row.follower_id
-        : row.following_id;
-
-    if (
-      !connectionId ||
-      blockedConnectionIds.has(connectionId) ||
-      !activeConnectionIds.has(connectionId)
-    ) {
-      continue;
-    }
-
-    ids.add(connectionId);
-  }
-
-  return ids.size;
-}
 
 function getActiveVerificationKind(
   grant: VerificationGrant | null,
@@ -145,17 +99,17 @@ export async function GET(
       .from("blocks")
       .select("blocker_id, blocked_id")
       .or(
-        `blocker_id.eq.${user.id},blocked_id.eq.${user.id}`,
+        `and(blocker_id.eq.${user.id},blocked_id.eq.${targetUserId}),and(blocker_id.eq.${targetUserId},blocked_id.eq.${user.id})`,
       ),
 
-    admin
+    supabase
       .from("follows")
-      .select("follower_id")
+      .select("follower_id", { count: "exact", head: true })
       .eq("following_id", targetUserId),
 
-    admin
+    supabase
       .from("follows")
-      .select("following_id")
+      .select("following_id", { count: "exact", head: true })
       .eq("follower_id", targetUserId),
   ]);
 
@@ -274,73 +228,8 @@ export async function GET(
   const verificationKind =
     getActiveVerificationKind(verificationGrant);
 
-  const blockedConnectionIds =
-    getBlockedConnectionIds(
-      blockRelationships,
-      user.id,
-    );
-
-  const followerRows =
-    (followersResult.data ?? []) as ConnectionFollowRow[];
-
-  const followingRows =
-    (followingResult.data ?? []) as ConnectionFollowRow[];
-
-  const connectionIds = [
-    ...new Set([
-      ...followerRows.map((row) => row.follower_id),
-      ...followingRows.map((row) => row.following_id),
-    ]),
-  ];
-
-  let activeConnectionIds = new Set<string>();
-
-  if (connectionIds.length > 0) {
-    const {
-      data: connectionProfiles,
-      error: connectionProfilesError,
-    } = await admin
-      .from("profiles")
-      .select("id, account_status")
-      .in("id", connectionIds)
-      .eq("account_status", "active");
-
-    if (connectionProfilesError) {
-      console.error(
-        "Failed to resolve Agore connection profiles:",
-        connectionProfilesError,
-      );
-
-      return NextResponse.json(
-        { error: "Unable to load the profile relationships." },
-        { status: 500 },
-      );
-    }
-
-    activeConnectionIds = new Set(
-      (connectionProfiles ?? []).map(
-        (connection) => connection.id,
-      ),
-    );
-  }
-
-  const followerCount = viewerBlockedTarget
-    ? 0
-    : countVisibleConnections(
-        followerRows,
-        blockedConnectionIds,
-        activeConnectionIds,
-        "followers",
-      );
-
-  const followingCount = viewerBlockedTarget
-    ? 0
-    : countVisibleConnections(
-        followingRows,
-        blockedConnectionIds,
-        activeConnectionIds,
-        "following",
-      );
+  const followerCount = viewerBlockedTarget ? 0 : followersResult.count ?? 0;
+  const followingCount = viewerBlockedTarget ? 0 : followingResult.count ?? 0;
 
   let postCount = 0;
 
@@ -348,7 +237,7 @@ export async function GET(
     const {
       count,
       error: postCountError,
-    } = await admin
+    } = await supabase
       .from("posts")
       .select("id", {
         count: "exact",
@@ -378,9 +267,15 @@ export async function GET(
     targetUserId !== user.id &&
     !viewerBlockedTarget
   ) {
-    isFollowing = followerRows.some(
-      (row) => row.follower_id === user.id,
-    );
+    const { count, error } = await supabase
+      .from("follows")
+      .select("follower_id", { count: "exact", head: true })
+      .eq("following_id", targetUserId)
+      .eq("follower_id", user.id);
+    if (error) {
+      return NextResponse.json({ error: "Unable to load the profile relationships." }, { status: 500 });
+    }
+    isFollowing = (count ?? 0) > 0;
   }
 
   return NextResponse.json({
