@@ -1,4 +1,3 @@
-
 # Agoré
 
 **People first. Conversation at the center.**
@@ -7,7 +6,32 @@ Agoré is a social platform built around people, content, and communication. It 
 
 Agoré is designed for a global audience, with an emphasis on user agency, privacy, security, and safer participation.
 
-> **Development status:** Agoré is pre-release software under active development. Features described in this README represent the project's scope and implementation direction; they are not a guarantee that every feature is complete, stable, or production-ready.
+[Open Agoré](https://agore.vercel.app/)
+
+![Agoré signed-out public landing page](https://raw.githubusercontent.com/JJTGG/JJTGG/1a3319bc2ef5a9becc05bbe4abfef544ecc2557a/assets/agore-public.jpg)
+
+*Public interface captured December 28, 2026.*
+
+> **Development status:** A public deployment exists; the project remains under development. Public availability does not imply that every feature or operational safeguard is complete or production-ready.
+
+## Implementation snapshot
+
+The default branch includes application routes for feeds, profiles, discovery, account settings, posts, notifications, direct and group messaging, attachments, voice and call history; API handlers cover posts, connections, conversations, reporting and support.
+
+The December 27 live QA established that a call could be initiated and answered, but audio failed in the test browser because no microphone was available. Voice recording was similarly blocked; this is not evidence that media handling or call reliability is fully verified.
+
+A separate [SEO branch CI run](https://github.com/JJTGG/Agore/actions/runs/52151071420) passed regression tests, type checking, production build and dependency audit at commit `a6f04a4`. That evidence does not certify the default branch or production deployment.
+
+```mermaid
+flowchart LR
+    U[Web client] --> N[Next.js pages and API]
+    N --> A[Supabase Auth]
+    N --> D[(Supabase PostgreSQL)]
+    N --> M[Messaging and media paths]
+    N --> W[Web push]
+```
+
+This is a source-level overview, not a claim that all integrations have passed end-to-end testing.
 
 ## Product direction
 
@@ -27,16 +51,7 @@ The implementation of each capability must be assessed against the current sourc
 
 ## Principles
 
-Agoré follows these product and engineering principles:
-
-1. **People first.** Relationships and meaningful conversations remain central to the experience.
-2. **Global by design.** Build for a worldwide audience rather than a single institution, city, or region.
-3. **User agency.** Give users meaningful control over their accounts, interactions, and privacy settings.
-4. **Privacy by design.** Restrict access to personal information and distinguish public content from private data.
-5. **Safer participation.** Treat reporting, moderation, abuse prevention, and account security as core requirements.
-6. **Server-side authority.** Enforce authentication, authorisation, and sensitive business rules on trusted server-side paths.
-7. **Least privilege.** Grant each component and user only the access needed to perform its function.
-8. **Incremental development.** Prefer small, reviewable changes over unnecessary rewrites or premature architectural complexity.
+People first, global by design, user agency, privacy, safer participation, server-side authority, least privilege, and incremental development.
 
 ## Technology stack
 
@@ -147,55 +162,11 @@ Security requirements:
 
 ## Database and migrations
 
-The canonical directory for new SQL migrations is:
+Canonical migration directory: `supabase/migrations/`. The [December 13 reconciliation report](./docs/database-reconciliation-2026-12-13.md) is historical evidence, not a fresh production inventory. It documented missing historical sources and a ledger discrepancy for the audio-call migration. Do not recreate missing SQL from partial evidence, replay the audio-call SQL, reset a production database, or alter production migration history to clear unexplained discrepancies. Review the actual migration ledger and schema first, use isolated development validation, and seek explicit production approval.
 
-`supabase/migrations/`
-
-The former support-workflow migration directory discrepancy has been resolved. The canonical migration is:
-
-`supabase/migrations/20261009235019_agore_support_staff_workflow_v0.sql`
-
-Its former misplaced copy was removed after the historical files were verified as identical. The canonical version is present in production migration history.
-
-The December 13, 2026 migration inventory identified:
-
-- 39 SQL files in the canonical repository directory.
-- 47 entries in the production migration ledger.
-- 9 historical production migration versions without matching SQL sources in the canonical directory.
-- 1 canonical migration file absent from the production migration ledger.
-
-The missing historical SQL sources must be recovered from trusted records where possible. Do not fabricate original migration files from partial database evidence.
-
-The canonical audio-call migration `20261012125500_agore_one_to_one_audio_calls_v0.sql` is absent from the production ledger, but its corresponding production database objects have been verified. Its SQL must not be replayed. The planned correction is a controlled, history-only migration repair after a read-only schema preflight.
-
-The dedicated reconciliation report records the findings:
-
-[Database Migration Reconciliation Report](./docs/database-reconciliation-2026-12-13.md)
-
-The database guide defines the required workflow and production safeguards:
-
-[Database and Migration Guide](./docs/database-and-migrations.md)
-
-A migration file in Git is not proof that its SQL has been applied to the live database. Likewise, a successful SQL execution does not, by itself, prove that the intended schema and permissions are correct.
-
-Before database changes are treated as ready for production:
-
-1. Confirm the exact Supabase project being examined.
-2. Compare repository migrations with the database's actual migration history.
-3. Review affected tables, constraints, functions, grants, and Row Level Security policies.
-4. Verify changes in a development environment.
-5. Review production changes and recovery requirements before applying them.
-6. Verify the resulting schema and application behaviour.
-
-Do not reset a production database or alter migration history merely to clear an unexplained discrepancy.
+See the [Database and Migration Guide](./docs/database-and-migrations.md) for requirements.
 
 ## Development and verification
-
-### GitHub-first workflow
-
-The repository supports a browser-based workflow for editing files, reviewing diffs, committing changes, and opening pull requests through GitHub.
-
-**You do not need a local terminal to make or commit changes through GitHub's web or mobile interface.** The local-development instructions below are optional and apply only to contributors who choose to run the application on their own computer.
 
 ### Optional local development
 
